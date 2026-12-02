@@ -50,7 +50,7 @@ sudo apt install wl-clipboard
 voxtype setup --download --model large-v3-turbo
 ```
 
-O modelo (~1.6 GB) fica em `~/.local/share/voxtype/models/ggml-large-v3-turbo.bin`.
+O modelo (~1,6 GB) fica em `~/.local/share/voxtype/models/ggml-large-v3-turbo.bin`.
 
 > **Alternativa menor (mais rápida, menos precisa):** `voxtype setup --download --model small`
 

@@ -169,7 +169,7 @@ caminho, o texto cai lá.
 
 ## 9. Modelo `large-v3-turbo` demora para carregar na 1ª vez
 
-É normal: são 1.6 GB. Na CPU ~7s, na GPU ~1s.
+É normal: são cerca de 1,6 GB e o primeiro carregamento pode levar vários segundos.
 Se carregar toda vez, use `gpu_isolation = false` (mantém o modelo na memória):
 ```toml
 [whisper]
@@ -195,8 +195,8 @@ nem cola o texto.
 
 **Causas mais comuns:**
 
-1. **Transcrição lenta na CPU** — com `large-v3-turbo` (~1.6 GB) na CPU, a
-   transcrição leva 60-120 s (parece que "não finaliza"). Com GPU leva ~1 s.
+1. **Transcrição lenta na CPU** — com `large-v3-turbo` (~1,6 GB) na CPU, a
+   transcrição pode demorar bastante (parece que "não finaliza"). A GPU reduz esse tempo.
    → Veja a seção 3 (GPU).
 
 2. **Daemon não está rodando** — o comando `voxtype record toggle` exige o

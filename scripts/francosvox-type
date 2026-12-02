@@ -22,6 +22,12 @@ echo "=== $(date '+%T') francosvox-type iniciado ==="
 echo "WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=$DISPLAY XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/voxtype"
+mkdir -p "$RUNTIME_DIR"
+exec 8>"$RUNTIME_DIR/francosvox-type.lock"
+if ! flock -n 8; then
+    echo "outra inserção em andamento; ignorando duplicata"
+    exit 0
+fi
 STATE_FILE="$RUNTIME_DIR/state"
 TRANS_FILE="/tmp/francosvox-transcript.txt"
 KEYS_RESET="$HOME/.local/bin/francosvox-keys-reset"
@@ -69,6 +75,10 @@ for _ in $(seq 1 600); do
     sleep 0.2
 done
 echo "estado final: ${st:-desconhecido} (após $(( $(date +%s) - START_TS ))s)"
+if [ "$st" != "idle" ]; then
+    echo "ERRO: transcrição não terminou no prazo"
+    exit 1
+fi
 
 sleep 0.8  # margem: foco volta, OSD esconde de vez
 

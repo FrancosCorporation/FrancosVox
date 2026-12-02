@@ -17,7 +17,7 @@ sample_rate = 16000
 max_duration_secs = 999999  # SEM LIMITE de gravação (o 60s cortava a fala sozinho)
 
 [whisper]
-model = "large-v3-turbo" # melhor equilíbrio pt-BR: qualidade do large-v3 com ~2x mais velocidade (1.6 GB)
+model = "large-v3-turbo"       # modelo multilíngue rápido para transcrição em pt-BR
 source_language = "pt"
 target_language = "pt"
 language = "pt"
@@ -26,7 +26,7 @@ translate = false
                          # binário: true x false dão o mesmo texto) — fica false
 threads = 8              # ajuda em CPUs sem GPU
 gpu_isolation = false    # mantém o modelo na memória — evita recarregar
-                         # (~1.6 GB) a cada ditado, o que parecia "demora para renderizar"
+                         # a cada ditado, o que parecia "demora para renderizar"
 
 [output]
 # FILE em vez de type/paste: o daemon só grava a transcrição em arquivo

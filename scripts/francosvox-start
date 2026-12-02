@@ -2,6 +2,8 @@
 # francosvox-start — Inicia o daemon do Voxtype com GPU (Vulkan).
 # Uso: ./francosvox-start
 set -e
+RESTART=0
+if [ "${1:-}" = "--restart" ]; then RESTART=1; fi
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/voxtype"
 VOXTYPE_BIN="/usr/bin/voxtype"
@@ -17,6 +19,26 @@ VULKAN_CANDIDATES=(
 # Se algo falhar no meio (ex.: ydotoold fora do ar), a bandeja ficaria em
 # "⟳ reiniciando" para sempre — o trap sempre limpa a flag ao sair.
 trap 'rm -f "$RUNTIME_DIR/restarting"' EXIT
+mkdir -p "$RUNTIME_DIR"
+exec 8>"$RUNTIME_DIR/francosvox-start.lock"
+flock 8
+
+daemon_alive() {
+    local pid
+    pid=$(cat "$RUNTIME_DIR/voxtype.lock" 2>/dev/null || true)
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ] &&
+        tr '\0' ' ' < "/proc/$pid/cmdline" | grep -Eq 'voxtype[^ ]* daemon'; then
+        return 0
+    fi
+    pgrep -af '^(/[^ ]*/)?voxtype[^ ]* daemon$' >/dev/null 2>&1
+}
+if [ "$RESTART" -eq 0 ] && daemon_alive; then
+    echo "✅ Voxtype já está em execução; mantendo a instância atual."
+    exit 0
+fi
+if [ "$RESTART" -eq 0 ]; then
+    rm -f "$RUNTIME_DIR/voxtype.lock" "$RUNTIME_DIR/audio.sock"
+fi
 
 info()  { echo "ℹ️  $*"; }
 ok()    { echo "✅ $*"; }
@@ -116,7 +138,9 @@ stop_daemon() {
     rm -f "$RUNTIME_DIR/audio.sock"
 }
 
-stop_daemon
+if [ "$RESTART" -eq 1 ]; then
+    stop_daemon
+fi
 
 # ----- Detecta o binário Vulkan (GPU) -----
 VULKAN_BIN=""
@@ -151,7 +175,7 @@ fi
 # CPU/GPU escolhido pelo `voxtype setup gpu`. A variável VOXTYPE_GPU=1 SÓ funciona
 # no wrapper do AppImage — por isso aqui executamos o binário Vulkan diretamente.
 echo "🚀 Iniciando Voxtype com GPU (Vulkan)..."
-setsid nohup env "$DAEMON_BIN" daemon > /tmp/francosvox.log 2>&1 < /dev/null &
+setsid nohup env "$DAEMON_BIN" daemon > /tmp/francosvox.log 2>&1 < /dev/null 8>&- &
 disown
 
 sleep 5
@@ -162,10 +186,11 @@ if [ -f "$RUNTIME_DIR/voxtype.lock" ]; then
     NEW_PID=$(cat "$RUNTIME_DIR/voxtype.lock" 2>/dev/null || true)
 fi
 
-if [ -n "$NEW_PID" ] && kill -0 "$NEW_PID" 2>/dev/null; then
+if [ -n "$NEW_PID" ] && daemon_alive; then
     ok "Voxtype rodando (PID $NEW_PID)"
 else
     warn "Daemon não confirmado pelo lockfile. Veja /tmp/francosvox.log"
+    exit 1
 fi
 
 if [ -n "$VULKAN_BIN" ]; then

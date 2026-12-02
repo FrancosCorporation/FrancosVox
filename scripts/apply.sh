@@ -15,13 +15,13 @@ if [ -f ~/.config/voxtype/config.toml ]; then
     info "Backup da config atual criado em ~/.config/voxtype/"
     # Preserva a escolha de idiomas do usuário ao instalar a config nova
     # (senão o auto-update no login apagaria a seleção de entrada/saída).
-    python3 - "$ROOT_DIR/config/config.toml" <<'PYEOF'
+    python3 - "$ROOT_DIR/config/config.toml" "$HOME/.config/voxtype/config.toml" <<'PYEOF'
 import os, re, sys
-new = sys.argv[1]
+new, old = sys.argv[1:3]
 keys = ("source_language", "target_language", "language", "translate")
 vals = {}
 try:
-    for line in open(os.path.expanduser("~/.config/voxtype/config.toml")):
+    for line in open(old):
         m = re.match(r"^\s*(" + "|".join(keys) + r")\s*=\s*\"?([^\"\s#]+)", line)
         if m:
             vals[m.group(1)] = m.group(2)
@@ -39,10 +39,14 @@ for k, v in vals.items():
     # corrompidas; o comentário original da linha é regenerado pela config).
     content = re.sub(rf"^({k}\s*=\s*)[^\n]*",
                      rf"\g<1>{val}", content, count=1, flags=re.M)
-open(new, "w").write(content)
+open(old + ".new", "w").write(content)
 PYEOF
 fi
-cp "$ROOT_DIR/config/config.toml" ~/.config/voxtype/config.toml
+if [ -f ~/.config/voxtype/config.toml.new ]; then
+    mv ~/.config/voxtype/config.toml.new ~/.config/voxtype/config.toml
+else
+    cp "$ROOT_DIR/config/config.toml" ~/.config/voxtype/config.toml
+fi
 ok "config.toml instalado em ~/.config/voxtype/ (idiomas do usuário preservados)"
 
 cp "$ROOT_DIR/bin/francosvox-osd" ~/.local/bin/francosvox-osd
@@ -66,7 +70,7 @@ ln -sf francosvox-osd ~/.local/bin/voxtype-osd
 rm -f ~/.config/autostart/voxtype.desktop ~/.config/autostart/voxtype-tray.desktop \
       ~/.config/autostart/voxtype-update.desktop ~/.config/autostart/voxtype-translate.desktop
 # Remove SÓ os arquivos de marca antiga do voxtype (~/.local/share/voxtype);
-# NUNCA a pasta inteira — ela contém os modelos do Whisper (1,6 GB).
+# NUNCA a pasta inteira — ela contém os modelos do Whisper (3 GB).
 rm -f ~/.local/share/voxtype/repo_path
 rm -rf ~/.local/share/voxtype/assets
 
@@ -145,7 +149,7 @@ NoDisplay=true
 EOF
 ok "autostart do tradutor local instalado (localhost:5000)"
 
-bash "$SCRIPT_DIR/francosvox-start"
+bash "$SCRIPT_DIR/francosvox-start" --restart
 
 echo ""
 echo "🔍 Conferindo se o instalado bate com o repo:"

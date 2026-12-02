@@ -8,6 +8,7 @@ Mostra o estado do ditado (🎙 idle / 🎤 gravando / ⏳ transcrevendo) com um
   - Sair             -> esconde só o indicador (o daemon continua)
 """
 import os
+import fcntl
 import subprocess
 import sys
 
@@ -58,7 +59,7 @@ def on_menu_settings(_):
 
 def on_menu_restart(_):
     mark_restarting()
-    spawn(["bash", os.path.expanduser("~/.local/bin/francosvox-start")])
+    spawn(["bash", os.path.expanduser("~/.local/bin/francosvox-start"), "--restart"])
 
 
 def on_menu_quit(_):
@@ -82,6 +83,12 @@ def build_menu():
 
 
 def main():
+    os.makedirs(RUNTIME_DIR, exist_ok=True)
+    lock = open(os.path.join(RUNTIME_DIR, "francosvox-tray.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
     def icon_path(preferred, fallback):
         return preferred if os.path.exists(preferred) else fallback
 

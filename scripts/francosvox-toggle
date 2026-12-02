@@ -17,6 +17,9 @@
 set -u
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/voxtype"
+mkdir -p "$RUNTIME_DIR"
+exec 8>"$RUNTIME_DIR/toggle.lock"
+flock 8
 STATE_FILE="$RUNTIME_DIR/state"
 DEBOUNCE_FILE="$RUNTIME_DIR/toggle.debounce"
 DEBOUNCE_MS=1200
@@ -69,16 +72,24 @@ ensure_daemon() {
     if daemon_alive && [ "$(current_state)" = "idle" ]; then
         return 0
     fi
+    if daemon_alive; then
+        notify "FrancosVox está iniciando; aguarde…"
+        for _ in $(seq 1 120); do
+            [ "$(current_state)" = "idle" ] && return 0
+            sleep 0.5
+        done
+        return 1
+    fi
     notify "FrancosVox não estava rodando — iniciando…"
     if [ ! -s "$MODEL_FILE" ]; then
         notify "Modelo de voz ausente — baixando (~1,6 GB). Aguarde…"
     fi
     if [ -n "$REPO_DIR" ] && [ -x "$REPO_DIR/scripts/francosvox-start" ]; then
-        setsid bash "$REPO_DIR/scripts/francosvox-start" >/dev/null 2>&1 &
+        setsid bash "$REPO_DIR/scripts/francosvox-start" >/dev/null 2>&1 8>&- &
     elif [ -x "$HOME/.local/bin/francosvox-start" ]; then
-        setsid bash "$HOME/.local/bin/francosvox-start" >/dev/null 2>&1 &
+        setsid bash "$HOME/.local/bin/francosvox-start" >/dev/null 2>&1 8>&- &
     else
-        setsid "$VOXTYPE_BIN" daemon >/tmp/francosvox.log 2>&1 &
+        setsid "$VOXTYPE_BIN" daemon >/tmp/francosvox.log 2>&1 8>&- &
     fi
     # Pode levar minutos se o início precisar baixar novamente o modelo (~1,6 GB).
     # Aguarda até 20 min para não reportar falha enquanto o download está ativo.
@@ -118,7 +129,7 @@ case "$state" in
         kill_stale_clipboard
         "$VOXTYPE_BIN" record stop
         if [ -x "$HOME/.local/bin/francosvox-type" ]; then
-            setsid bash "$HOME/.local/bin/francosvox-type" >/dev/null 2>&1 < /dev/null &
+            setsid bash "$HOME/.local/bin/francosvox-type" >/dev/null 2>&1 < /dev/null 8>&- &
         fi
         exit 0
         ;;
@@ -137,7 +148,7 @@ case "$state" in
             rm -f "$DEBOUNCE_FILE" 2>/dev/null || true
             exit 1
         fi
-        exec "$VOXTYPE_BIN" record start
+        exec "$VOXTYPE_BIN" record start --file=/tmp/francosvox-transcript.txt
         ;;
     *)
         # Estado desconhecido: toggle genérico como último recurso.

@@ -39,7 +39,7 @@ sistema de ditado completo para **Português do Brasil**:
 | Problema do Voxtype original | Solução do FrancosVox |
 |---|---|
 | Modelo `.en` — transcrição ruim em pt-BR | `large-v3-turbo` + `language = "pt"` (multilíngue) |
-| Transcrição na CPU demora 70s+ | **GPU Vulkan** (AMD/NVIDIA/Intel) — 6,5s de áudio transcritos em **~0,7s** |
+| Transcrição na CPU demora 70s+ | **GPU Vulkan** (AMD/NVIDIA/Intel) acelera a transcrição com o modelo Turbo |
 | `wtype` falha no GNOME Wayland ("virtual keyboard protocol not supported") e **travava a colagem por ~1 minuto** | `wtype` removido; colagem via **ydotool + clipboard** em ~1,5s |
 | Sem feedback visual de gravação | **OSD na tela**: speaker + onda senoidal animada conforme o volume da voz |
 | Texto cola na janela errada | OSD **click-through, sem foco** (`accept_focus=False`), nunca rouba a caixa de diálogo |
@@ -193,7 +193,7 @@ whisper_init_with_params_no_state: use gpu = 1
 
 ```toml
 [whisper]
-model = "large-v3-turbo"   # melhor equilíbrio pt-BR: qualidade × velocidade
+model = "large-v3-turbo"   # modelo multilíngue rápido para transcrição em pt-BR
 source_language = "pt"     # idioma de ENTRADA (o que você fala): pt, en, es, fr, de, it, auto
 target_language = "pt"     # idioma de SAÍDA (tradução): pt, en, es, fr, de, it
 language = "pt"            # decode do Whisper = idioma de ENTRADA (escrito pelo painel)
