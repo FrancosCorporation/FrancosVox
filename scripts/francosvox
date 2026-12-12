@@ -1,0 +1,390 @@
+#!/bin/bash
+# =============================================================================
+# francosvox — linha de comando do FrancosVox
+#
+#   Uso: francosvox <comando>
+#
+#     restart     reinicia o daemon (mata o processo antigo e sobe de novo)
+#     start       inicia o daemon se ele não estiver rodando
+#     stop        para o daemon e o OSD
+#     status      mostra o estado atual (padrão quando nenhum comando é dado)
+#     log [-f]    mostra o log (/tmp/francosvox.log); -f acompanha em tempo real
+#     gpu         confere se a GPU (Vulkan) está sendo usada
+#     tray        relança o ícone da barra superior (quando ele desaparece)
+#     help        esta ajuda
+#
+# Existe porque o ícone da bandeja pode não aparecer (ou travar) e o reinício
+# precisa funcionar de qualquer terminal, sem depender do menu do GNOME.
+# =============================================================================
+set -u
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/voxtype"
+LOCK_FILE="$RUNTIME_DIR/voxtype.lock"
+RESTART_FLAG="$RUNTIME_DIR/restarting"
+STATE_FILE="$RUNTIME_DIR/state"
+AUDIO_SOCK="$RUNTIME_DIR/audio.sock"
+LOG_FILE="/tmp/francosvox.log"
+BIN_DIR="$HOME/.local/bin"
+VOXTYPE_BIN="/usr/bin/voxtype"
+MODEL_FILE="$HOME/.local/share/voxtype/models/ggml-large-v3-turbo.bin"
+
+ok()   { echo "✅ $*"; }
+info() { echo "ℹ️  $*"; }
+warn() { echo "⚠️  $*" >&2; }
+die()  { echo "❌ $*" >&2; exit 1; }
+
+# Localiza um helper do FrancosVox (PATH primeiro, depois ~/.local/bin)
+helper() {
+    local name="$1"
+    if command -v "$name" >/dev/null 2>&1; then
+        command -v "$name"
+    elif [ -x "$BIN_DIR/$name" ]; then
+        echo "$BIN_DIR/$name"
+    else
+        return 1
+    fi
+}
+
+daemon_pid() {
+    local pid
+    pid=$(cat "$LOCK_FILE" 2>/dev/null || true)
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ] &&
+        tr '\0' ' ' <"/proc/$pid/cmdline" | grep -Eq 'voxtype[^ ]* daemon'; then
+        echo "$pid"
+        return 0
+    fi
+    pid=$(pgrep -f '^(/[^ ]*/)?voxtype[^ ]* daemon$' 2>/dev/null | head -n1 || true)
+    [ -n "$pid" ] && { echo "$pid"; return 0; }
+    return 1
+}
+
+osd_pid() {
+    pgrep -f 'francosvox-osd|voxtype-osd' 2>/dev/null | head -n1 || true
+}
+
+# Binário realmente em execução (o wrapper /usr/bin/voxtype não diz qual
+# backend foi escolhido — o cmdline do processo sim).
+daemon_bin() {
+    local pid="$1" exe=""
+    [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] && \
+        exe=$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | head -n1)
+    [ -n "$exe" ] || exe=$(readlink -f "$VOXTYPE_BIN" 2>/dev/null || true)
+    echo "$exe"
+}
+
+tray_pid() {
+    pgrep -f 'francosvox-tray' 2>/dev/null | head -n1 || true
+}
+
+# Reiniciar de um terminal/SSH pode não ter DISPLAY/WAYLAND_DISPLAY/DBUS na
+# sessão. O daemon antigo tem: reaproveita essas variáveis para o processo novo
+# continuar falando com o compositor (OSD, colagem) e com a bandeja.
+import_session_env() {
+    local pid="$1" env_file="/proc/$1/environ" name value
+    [ -n "$pid" ] && [ -r "$env_file" ] || return 0
+    for name in XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET \
+        DBUS_SESSION_BUS_ADDRESS XAUTHORITY XDG_SESSION_TYPE; do
+        if [ -z "${!name:-}" ]; then
+            value=$(tr '\0' '\n' <"$env_file" 2>/dev/null |
+                sed -n "s/^${name}=//p" | head -n1)
+            [ -n "$value" ] && export "$name=$value"
+        fi
+    done
+    return 0
+}
+
+mark_restarting() {
+    mkdir -p "$RUNTIME_DIR" 2>/dev/null || true
+    printf '1' >"$RESTART_FLAG" 2>/dev/null || true
+}
+
+# ----- comandos -------------------------------------------------------------
+
+cmd_status() {
+    local pid osd tray active state gpu
+    pid=$(daemon_pid || true)
+    osd=$(osd_pid)
+    tray=$(tray_pid)
+    state=$(cat "$STATE_FILE" 2>/dev/null || true)
+
+    echo "FrancosVox — estado"
+    echo "-------------------"
+    if [ -n "$pid" ]; then
+        ok "Daemon rodando (PID $pid)"
+    else
+        warn "Daemon NÃO está rodando"
+    fi
+
+    active=""
+    if [ -n "$pid" ]; then
+        active=$(daemon_bin "$pid")
+    elif [ -e "$VOXTYPE_BIN" ]; then
+        active=$(readlink -f "$VOXTYPE_BIN" 2>/dev/null || true)
+    fi
+    if [ -n "$active" ]; then
+        echo "   Binário: $active"
+        case "$active" in
+            *vulkan*) echo "   GPU: Vulkan (aceleração ativa)" ;;
+            *avx*|*native*) echo "   GPU: CPU (sem aceleração Vulkan)" ;;
+            *)        echo "   GPU: aguardando 1º ditado (modelo carrega sob demanda)" ;;
+        esac
+    fi
+
+    case "${state:-}" in
+        recording)    echo "   Ditado: 🎤 gravando" ;;
+        transcribing) echo "   Ditado: ⏳ transcrevendo" ;;
+        ""|idle)      echo "   Ditado: 🎙️  ocioso" ;;
+        *)            echo "   Ditado: $state" ;;
+    esac
+
+    [ -f "$RESTART_FLAG" ] && echo "   Reinício em andamento (flag ativa)"
+    [ -n "$osd" ]  && echo "   OSD: rodando (PID $osd)"  || echo "   OSD: parado"
+    if [ -n "$tray" ]; then
+        echo "   Ícone da barra: rodando (PID $tray)"
+    else
+        echo "   Ícone da barra: PARADO — relance com: francosvox tray"
+    fi
+
+    if [ -s "$MODEL_FILE" ]; then
+        echo "   Modelo: $(basename "$MODEL_FILE") ($(du -h "$MODEL_FILE" 2>/dev/null | cut -f1))"
+    else
+        warn "Modelo large-v3-turbo AUSENTE (será baixado no próximo start)"
+    fi
+
+    gpu=$(grep -o 'using Vulkan[0-9]* backend' "$LOG_FILE" 2>/dev/null | tail -n1 || true)
+    [ -n "$gpu" ] && echo "   Último uso da GPU: $gpu"
+}
+
+cmd_start() {
+    local start
+    start=$(helper francosvox-start) || die "francosvox-start não encontrado (rode scripts/apply.sh)"
+    exec bash "$start"
+}
+
+cmd_restart() {
+    local start pid
+    start=$(helper francosvox-start) || die "francosvox-start não encontrado (rode scripts/apply.sh)"
+    pid=$(daemon_pid || true)
+
+    if [ -n "$pid" ]; then
+        info "Reiniciando o daemon (PID atual $pid)..."
+        import_session_env "$pid"
+    else
+        info "Daemon parado; iniciando do zero..."
+    fi
+
+    # A bandeja mostra "⟳ reiniciando" enquanto a flag existir; o
+    # francosvox-start a remove ao terminar (trap EXIT).
+    mark_restarting
+    bash "$start" --restart
+    local rc=$?
+
+    if [ "$rc" -ne 0 ]; then
+        die "Falha ao reiniciar. Veja o log: francosvox log"
+    fi
+
+    pid=$(daemon_pid || true)
+    if [ -n "$pid" ]; then
+        ok "Daemon no ar (PID $pid)"
+    fi
+    [ -z "$(tray_pid)" ] && info "O ícone da barra não está rodando: francosvox tray"
+    echo ""
+    info "Log: francosvox log -f"
+    info "Teste: Ctrl+Shift+Espaço (1ª = grava, 2ª = cola)"
+    return 0
+}
+
+stop_daemon() {
+    local pid
+    pid=$(daemon_pid || true)
+    if [ -n "$pid" ]; then
+        info "Parando daemon (PID $pid)..."
+        kill "$pid" 2>/dev/null || true
+        for _ in $(seq 1 25); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.2
+        done
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$LOCK_FILE"
+    pkill -f "voxtype-vulkan daemon" 2>/dev/null || true
+    pkill -f "voxtype-avx.* daemon" 2>/dev/null || true
+    pkill -f "voxtype-native daemon" 2>/dev/null || true
+    pkill -f "voxtype daemon" 2>/dev/null || true
+    sleep 1
+    pkill -f "francosvox-osd" 2>/dev/null || true
+    rm -f "$AUDIO_SOCK"
+}
+
+cmd_stop() {
+    stop_daemon
+    ok "Daemon e OSD parados."
+    info "Para voltar: francosvox start"
+}
+
+cmd_log() {
+    local follow=0 lines=40
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -f|--follow) follow=1 ;;
+            -n) shift; lines="${1:-40}" ;;
+            *) lines="$1" ;;
+        esac
+        shift
+    done
+    [ -f "$LOG_FILE" ] || die "Log ainda não existe ($LOG_FILE). O daemon já rodou? (francosvox start)"
+    if [ "$follow" -eq 1 ]; then
+        tail -n "$lines" -f "$LOG_FILE"
+    else
+        tail -n "$lines" "$LOG_FILE"
+    fi
+}
+
+cmd_gpu() {
+    local pid active
+    pid=$(daemon_pid || true)
+    active=""
+    if [ -n "$pid" ]; then
+        active=$(daemon_bin "$pid")
+    elif [ -e "$VOXTYPE_BIN" ]; then
+        active=$(readlink -f "$VOXTYPE_BIN" 2>/dev/null || true)
+    fi
+
+    echo "FrancosVox — aceleração por GPU"
+    echo "-------------------------------"
+    if [ -n "$active" ]; then
+        echo "Binário em uso: $active"
+    fi
+    if [ -x /usr/lib/voxtype/voxtype-vulkan ]; then
+        ok "Binário Vulkan instalado: /usr/lib/voxtype/voxtype-vulkan"
+    else
+        warn "Binário Vulkan ausente em /usr/lib/voxtype/"
+    fi
+
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        echo "Placa(s) Vulkan:"
+        timeout 15 vulkaninfo --summary 2>/dev/null |
+            awk '/deviceName/{sub(/^[ \t]*deviceName[ \t]*=[ \t]*/, ""); print "   • " $0}'
+    else
+        info "vulkaninfo não instalado (sudo apt install vulkan-tools)"
+    fi
+
+    local last
+    last=$(grep -o 'using Vulkan[0-9]* backend' "$LOG_FILE" 2>/dev/null | tail -n1 || true)
+    if [ -n "$last" ]; then
+        ok "Última transcrição usou: $last"
+    else
+        info "Ainda sem registro de uso da GPU no log (o modelo carrega no 1º ditado)."
+    fi
+
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        nvidia-smi --query-gpu=name,temperature.gpu,utilization.gpu --format=csv,noheader 2>/dev/null |
+            sed 's/^/   NVIDIA: /'
+    fi
+    info "Para limpar estado travado da GPU no ditado: francosvox restart"
+}
+
+cmd_tray() {
+    local tray
+    tray=$(tray_pid)
+    if [ -n "$tray" ]; then
+        ok "Ícone da barra já está rodando (PID $tray)"
+        info "Se ele não aparece, reinicie a sessão GNOME ou rode: francosvox tray --force"
+        [ "${1:-}" = "--force" ] && { kill "$tray" 2>/dev/null || true; sleep 1; }
+        [ "${1:-}" = "--force" ] || return 0
+    fi
+
+    # Terminal/SSH pode não ter a sessão gráfica — pega do daemon/OSD em execução
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+        import_session_env "$(daemon_pid || true)"
+        [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && import_session_env "$(osd_pid)"
+    fi
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+        warn "Sessão gráfica não encontrada (sem DBUS_SESSION_BUS_ADDRESS)."
+        info "Abra o ícone pela sessão do GNOME ou rode num terminal do desktop."
+        return 1
+    fi
+
+    local script
+    script=$(helper francosvox-tray) || die "francosvox-tray não encontrado (rode scripts/apply.sh)"
+    mkdir -p "$RUNTIME_DIR" 2>/dev/null || true
+
+    local launcher=(python3 "$script")
+    command -v "$script" >/dev/null 2>&1 && launcher=("$script")
+    setsid nohup "${launcher[@]}" >/dev/null 2>&1 </dev/null &
+    disown
+    sleep 2
+
+    tray=$(tray_pid)
+    if [ -n "$tray" ]; then
+        ok "Ícone da barra iniciado (PID $tray)"
+    else
+        warn "O ícone não subiu. Veja o erro: python3 $script"
+        return 1
+    fi
+}
+
+version_of() {
+    local v="" repo=""
+    for f in "$HOME/.local/share/francosvox/VERSION" \
+        "$(dirname "$(readlink -f "$0")")/../VERSION"; do
+        if [ -s "$f" ]; then v=$(head -n1 "$f" | tr -d '[:space:]'); break; fi
+    done
+    if [ -z "$v" ] && [ -s "$HOME/.local/share/francosvox/repo_path" ]; then
+        repo=$(cat "$HOME/.local/share/francosvox/repo_path" 2>/dev/null)
+        [ -s "$repo/VERSION" ] && v=$(head -n1 "$repo/VERSION" | tr -d '[:space:]')
+    fi
+    if [ -z "$v" ]; then
+        v=$(git -C "$(dirname "$(readlink -f "$0")")/.." describe --tags --always 2>/dev/null || true)
+    fi
+    echo "${v:-dev}"
+}
+
+usage() {
+    cat <<EOF
+francosvox — controle do ditado por voz (FrancosVox)
+
+Uso: francosvox <comando>
+
+  restart     reinicia o daemon (pare + suba de novo, limpa OSD travado)
+  start       inicia o daemon se ele não estiver rodando
+  stop        para o daemon e o OSD
+  status      mostra o estado atual (padrão quando sem comando)
+  log [-f]    mostra o log (/tmp/francosvox.log); -f acompanha em tempo real
+  gpu         confere se a GPU (Vulkan) está sendo usada
+  tray        relança o ícone da barra superior (--force para reiniciá-lo)
+  help        esta ajuda
+
+Exemplos:
+  francosvox restart        # quando a transcrição fica lenta/travada
+  francosvox log -f         # acompanhar o que acontece
+  francosvox tray           # quando o ícone da barra desaparece
+
+Atalho de ditado: Ctrl+Shift+Espaço (1ª = grava, 2ª = cola no cursor)
+EOF
+}
+
+# ----- despacho -------------------------------------------------------------
+
+cmd="${1:-status}"
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+    restart|reiniciar|r) cmd_restart ;;
+    start|iniciar)       cmd_start ;;
+    stop|parar)          cmd_stop ;;
+    status|estado)       cmd_status ;;
+    log|logs)            cmd_log "$@" ;;
+    gpu)                 cmd_gpu ;;
+    tray|icone|ícone)    cmd_tray "$@" ;;
+    help|-h|--help|ajuda) usage ;;
+    version|-v|--version)
+        echo "francosvox (FrancosVox) $(version_of)"
+        ;;
+    *)
+        warn "Comando desconhecido: $cmd"
+        echo ""
+        usage
+        exit 1
+        ;;
+esac

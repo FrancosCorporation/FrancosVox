@@ -54,12 +54,13 @@ cp "$ROOT_DIR/scripts/francosvox-toggle" ~/.local/bin/francosvox-toggle
 cp "$ROOT_DIR/scripts/francosvox-type" ~/.local/bin/francosvox-type
 cp "$ROOT_DIR/scripts/francosvox-settings" ~/.local/bin/francosvox-settings
 cp "$ROOT_DIR/scripts/francosvox-start" ~/.local/bin/francosvox-start
+cp "$ROOT_DIR/scripts/francosvox" ~/.local/bin/francosvox
 cp "$ROOT_DIR/scripts/francosvox-keybinding" ~/.local/bin/francosvox-keybinding
 cp "$ROOT_DIR/scripts/francosvox-keys-reset" ~/.local/bin/francosvox-keys-reset
 cp "$ROOT_DIR/scripts/francosvox-tray" ~/.local/bin/francosvox-tray
 cp "$ROOT_DIR/scripts/francosvox-translate-start" ~/.local/bin/francosvox-translate-start
 cp "$ROOT_DIR/scripts/notify-send-shim" ~/.local/bin/notify-send
-chmod +x ~/.local/bin/francosvox-osd ~/.local/bin/francosvox-toggle ~/.local/bin/francosvox-type ~/.local/bin/francosvox-settings ~/.local/bin/francosvox-start ~/.local/bin/francosvox-keybinding ~/.local/bin/francosvox-keys-reset ~/.local/bin/francosvox-tray ~/.local/bin/francosvox-translate-start ~/.local/bin/notify-send
+chmod +x ~/.local/bin/francosvox-osd ~/.local/bin/francosvox-toggle ~/.local/bin/francosvox-type ~/.local/bin/francosvox-settings ~/.local/bin/francosvox-start ~/.local/bin/francosvox ~/.local/bin/francosvox-keybinding ~/.local/bin/francosvox-keys-reset ~/.local/bin/francosvox-tray ~/.local/bin/francosvox-translate-start ~/.local/bin/notify-send
 
 # Limpeza de nomes antigos (voxtype-*) + symlink exigido pelo daemon:
 # o binário do Voxtype procura o OSD pelo nome hardcoded "voxtype-osd" no PATH.
@@ -92,6 +93,7 @@ ok "assets instalados em ~/.local/share/francosvox/assets/"
 
 mkdir -p ~/.local/share/francosvox
 echo "$ROOT_DIR" > ~/.local/share/francosvox/repo_path
+cp "$ROOT_DIR/VERSION" ~/.local/share/francosvox/VERSION
 ok "caminho do repo registrado (auto-recuperação do atalho)"
 ok "shim notify-send instalado (pop-up curto, sem roubar o foco)"
 
@@ -158,5 +160,6 @@ for pair in "config/config.toml:$HOME/.config/voxtype/config.toml" "bin/francosv
     if cmp -s "$src" "$dst"; then ok "$(basename "$dst") sincronizado"; else warn "$(basename "$dst") DIVERGENTE de $src"; fi
 done
 command -v francosvox-osd >/dev/null 2>&1 && ok "francosvox-osd no PATH" || warn "francosvox-osd fora do PATH (abra um novo terminal)"
+command -v francosvox >/dev/null 2>&1 && ok "comando 'francosvox' no PATH" || warn "comando 'francosvox' fora do PATH (abra um novo terminal)"
 echo ""
 ok "Pronto. Teste: clique numa caixa de texto, Ctrl+Shift+Espaço, fale, Ctrl+Shift+Espaço."
