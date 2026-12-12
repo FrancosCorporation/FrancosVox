@@ -255,6 +255,11 @@ números como “R$ 254 bilhões” e “190,5”) o texto saiu **idêntico** ao
 trecho difícil de 60 s houve só uma palavra de diferença. Por isso o fp16
 continua padrão e o q5 é opcional.
 
+> **Validado em uso real:** o modo q5 ficou em uso diário sem perda perceptível
+> na transcrição, e o modo RAM se mostrou utilizável em máquina com muitos
+> núcleos (14 núcleos físicos → 13 threads). Em notebooks com poucos núcleos a
+> GPU continua sendo o caminho para velocidade.
+
 ---
 
 ## ⚙️ Configuração essencial
