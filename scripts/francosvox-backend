@@ -1,0 +1,177 @@
+#!/bin/bash
+# =============================================================================
+# francosvox-backend — escolhe ONDE o FrancosVox processa o áudio
+#
+#   gpu   aceleração por placa de vídeo (Vulkan) — mais rápido, ~1,6 GB de VRAM
+#   ram   processamento na CPU (RAM) — funciona em qualquer máquina, sem GPU
+#
+# A escolha fica em ~/.config/francosvox/backend. O francosvox-start lê esse
+# arquivo e sobe o daemon com o binário/ajustes certos. Nada é fixo no código:
+# a quantidade de threads é calculada pela máquina (núcleos físicos — 1).
+#
+# Uso: francosvox-backend [status|gpu|ram|detect|threads|gpu-available]
+# =============================================================================
+set -u
+
+STATE_DIR="$HOME/.config/francosvox"
+BACKEND_FILE="$STATE_DIR/backend"
+VULKAN_CANDIDATES=(
+    "/usr/lib/voxtype/voxtype-vulkan"
+    "/usr/local/lib/voxtype/voxtype-vulkan"
+    "$HOME/.local/lib/voxtype/voxtype-vulkan"
+)
+
+ok()   { echo "✅ $*"; }
+info() { echo "ℹ️  $*"; }
+warn() { echo "⚠️  $*" >&2; }
+
+gpu_bin() {
+    local p
+    for p in "${VULKAN_CANDIDATES[@]}"; do
+        [ -x "$p" ] && { echo "$p"; return 0; }
+    done
+    return 1
+}
+
+# Placa de vídeo de verdade: binário Vulkan + dispositivo que NÃO seja
+# renderização por software (llvmpipe/lavapipe). Sem vulkaninfo, usa /dev/dri.
+gpu_available() {
+    gpu_bin >/dev/null 2>&1 || return 1
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        local devs
+        devs=$(timeout 15 vulkaninfo --summary 2>/dev/null |
+               sed -n 's/.*deviceName *= *//p' | sort -u)
+        if [ -n "$devs" ]; then
+            echo "$devs" | grep -viE 'llvmpipe|lavapipe|swiftshader|software' |
+                grep -q . && return 0
+            return 1
+        fi
+    fi
+    ls /dev/dri/renderD* >/dev/null 2>&1
+}
+
+gpu_name() {
+    command -v vulkaninfo >/dev/null 2>&1 || { echo "placa Vulkan"; return; }
+    timeout 15 vulkaninfo --summary 2>/dev/null |
+        sed -n 's/.*deviceName *= *//p' |
+        grep -viE 'llvmpipe|lavapipe|swiftshader|software' |
+        sort -u | head -1
+}
+
+cpu_name() {
+    sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1
+}
+
+# Núcleos FÍSICOS (sem SMT): threads lógicas degradam o whisper.cpp de forma
+# catastrófica (medido: 28 threads = 124 s x 14 threads = 16,6 s no mesmo áudio).
+physical_cores() {
+    local phys=0
+    if command -v lscpu >/dev/null 2>&1; then
+        phys=$(lscpu -p=CORE,SOCKET 2>/dev/null | grep -v '^#' | sort -u | wc -l)
+    fi
+    if [ "${phys:-0}" -le 0 ]; then
+        phys=$(grep -c '^cpu cores' /proc/cpuinfo 2>/dev/null || echo 1)
+    fi
+    [ "$phys" -gt 0 ] || phys=1
+
+    # Respeita limite de CPU do container (cgroup v2 / v1), se houver.
+    local quota=""
+    if [ -r /sys/fs/cgroup/cpu.max ]; then
+        local q p
+        read -r q p < /sys/fs/cgroup/cpu.max 2>/dev/null || true
+        if [ -n "${q:-}" ] && [ "$q" != "max" ] && [ "${p:-0}" -gt 0 ]; then
+            quota=$(( q / p ))
+        fi
+    elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]; then
+        local q p
+        q=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>/dev/null || echo 0)
+        p=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us 2>/dev/null || echo 0)
+        if [ "${q:-0}" -gt 0 ] && [ "${p:-0}" -gt 0 ]; then
+            quota=$(( q / p ))
+        fi
+    fi
+    if [ -n "$quota" ] && [ "$quota" -lt "$phys" ]; then
+        phys=$quota
+    fi
+    echo "$phys"
+}
+
+# Deixa 1 núcleo livre para o sistema (áudio, navegador, compilação…) e usa no
+# máximo 16 (acima disso o ganho é nulo e o consumo/calor sobem).
+auto_threads() {
+    local phys t
+    phys=$(physical_cores)
+    t=$(( phys - 1 ))
+    [ "$t" -lt 1 ] && t=1
+    [ "$t" -gt 16 ] && t=16
+    echo "$t"
+}
+
+configured() {
+    local b=""
+    [ -s "$BACKEND_FILE" ] && b=$(head -n1 "$BACKEND_FILE" | tr -d '[:space:]')
+    case "$b" in
+        gpu|ram) echo "$b" ;;
+        *)       echo "" ;;
+    esac
+}
+
+# Backend efetivo: respeita a escolha salva; sem escolha, GPU se existir placa,
+# senão RAM. (Máquina sem GPU nunca tenta Vulkan e quebrar na primeira fala.)
+effective() {
+    local c
+    c=$(configured)
+    if [ -n "$c" ]; then
+        echo "$c"
+    elif gpu_available; then
+        echo "gpu"
+    else
+        echo "ram"
+    fi
+}
+
+save() {
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$1" > "$BACKEND_FILE"
+}
+
+cmd_status() {
+    local eff cfg
+    eff=$(effective)
+    cfg=$(configured)
+    if [ "$eff" = "gpu" ]; then
+        echo "Processamento: GPU (Vulkan) — $(gpu_name)"
+    else
+        echo "Processamento: RAM (CPU) — $(cpu_name)"
+        echo "Threads automáticas: $(auto_threads) de $(physical_cores) núcleo(s) físico(s)"
+    fi
+    [ -n "$cfg" ] && echo "Escolha salva: $cfg" || echo "Escolha salva: (automática — detectada na primeira execução)"
+}
+
+case "${1:-status}" in
+    status)       cmd_status ;;
+    detect|effective) effective ;;
+    threads)      auto_threads ;;
+    cores)        physical_cores ;;
+    gpu-available) gpu_available ;;
+    gpu-name)     gpu_name ;;
+    cpu-name)     cpu_name ;;
+    gpu)
+        if ! gpu_available; then
+            warn "Nenhuma placa Vulkan utilizável encontrada nesta máquina."
+            exit 1
+        fi
+        save gpu
+        ok "Processamento pela GPU (Vulkan): $(gpu_name)"
+        ;;
+    ram)
+        save ram
+        ok "Processamento pela RAM (CPU): $(auto_threads) threads automáticas"
+        ;;
+    # Compatibilidade: "auto" volta a detectar sozinho na próxima execução.
+    auto) rm -f "$BACKEND_FILE"; ok "Detecção automática reativada" ;;
+    *)
+        echo "Uso: francosvox-backend [status|gpu|ram|auto|detect|threads|gpu-available]" >&2
+        exit 1
+        ;;
+esac

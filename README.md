@@ -73,13 +73,16 @@ a caixa de diálogo e **não rouba o foco**:
 | Arquivo | Função |
 |---|---|
 | `bin/francosvox-osd` | Overlay GTK3 com speaker + onda senoidal animada (sempre mapeado — não rouba o foco; rodado via XWayland para sumir da dock) |
-| `config/config.toml` | Configuração pt-BR: GPU, modelo, idiomas de entrada/saída, saída em arquivo |
-| `scripts/francosvox-start` | Inicia o daemon com o binário Vulkan (GPU), limpa socket órfão e garante o tradutor |
+| `config/config.toml` | Configuração pt-BR: modelo, janela de contexto, idiomas de entrada/saída, saída em arquivo |
+| `scripts/francosvox-start` | Sobe o daemon no backend escolhido (GPU Vulkan **ou** RAM/CPU), com threads automáticas |
+| `scripts/francosvox-backend` | Detecta a máquina e grava a escolha **GPU × RAM** (`~/.config/francosvox/backend`) |
+| `scripts/francosvox-model` | Troca o modelo: **fp16** (alta qualidade) × **q5** (econômico, ~1 GB menos) |
+| `scripts/francosvox-firstrun` | Assistente da 1ª execução: pergunta **GPU ou RAM** e sobe o daemon já na escolha |
 | `scripts/francosvox-toggle` | Wrapper do atalho: debounce, trava na transcrição, auto-recuperação do daemon |
 | `scripts/francosvox-type` | **Cola a transcrição** (wl-copy + Ctrl+Shift+V por keycodes) e **traduz antes de colar** quando a saída é outro idioma |
-| `scripts/francosvox-settings` | Painel de configuração: **entrada** (o que você fala) + **saída** (tradução), colar instantâneo × digitar — busque "FrancosVox" no menu |
+| `scripts/francosvox-settings` | Painel de configuração: **processamento** (GPU × RAM), **modelo** (fp16 × q5), entrada/saída de idioma, colar × digitar — busque "FrancosVox" no menu |
 | `scripts/francosvox-keybinding` | Aplica o atalho global **mesclando** na lista do GNOME (não apaga outros atalhos personalizados) |
-| `scripts/francosvox-tray` | **Ícone na barra superior** (topo, ao lado do Bluetooth): estado 🎙/🎤/⏳, menu Configurações/Reiniciar daemon/Sair |
+| `scripts/francosvox-tray` | **Ícone na barra superior** (topo, ao lado do Bluetooth): estado 🎙/🎤/⏳, menu Configurações/Processamento/Modelo/Reiniciar/Sair |
 | `scripts/francosvox-translate-start` | Garante o tradutor local (LibreTranslate :5000) **sob demanda** — watchdog encerra após 10 min ocioso (libera RAM) |
 | `scripts/francosvox-keys-reset` | Libera teclas injetadas que ficaram presas (anti-tecla-presa) |
 | `scripts/setup-gnome-shortcut.sh` | Registra `Ctrl+Shift+Espaço` no GNOME |
@@ -201,12 +204,56 @@ francosvox start      # inicia o daemon se não estiver rodando
 francosvox stop       # para o daemon e o OSD
 francosvox log -f     # acompanha /tmp/francosvox.log em tempo real
 francosvox gpu        # confere se a GPU (Vulkan) está sendo usada
+francosvox backend    # mostra GPU × RAM; `francosvox backend ram` troca e reinicia
+francosvox model      # mostra o modelo; `francosvox model q5` troca e reinicia
+francosvox setup      # reabre o assistente de primeira execução
 francosvox tray       # relança o ícone da barra superior
 ```
 
 > `francosvox restart` mata o processo antigo, remove o `audio.sock` órfão,
-> sobe o binário Vulkan de novo e revalida GPU/OSD — use quando a transcrição
-> ficar lenta ou a GPU parecer travada.
+> sobe o binário do backend escolhido de novo e revalida GPU/OSD — use quando a
+> transcrição ficar lenta ou a GPU parecer travada.
+
+---
+
+## 🎛️ GPU ou RAM — a máquina escolhe o melhor
+
+Na primeira execução aparece um assistente com duas opções:
+
+- **Placa de vídeo (GPU)** — aceleração Vulkan. Muito mais rápido.
+- **Memória RAM (CPU)** — funciona em qualquer PC, sem placa dedicada.
+
+A escolha é salva e o daemon sobe já nela. Depois, dá para trocar pelo
+**ícone da barra superior → Processamento** ou pelo painel **Configurações**:
+ao salvar, o processo atual é encerrado e o daemon reinicia no backend novo.
+
+O que é automático (nada fixo no código):
+
+| Ajuste | Como é decidido |
+|---|---|
+| Threads da CPU | **núcleos físicos − 1** (respeita cgroup/containers), máx. 16 — nunca usa SMT |
+| Flash attention | **ligado na GPU**, desligado na CPU (na CPU ele *piora*) |
+| Janela de contexto | otimização ligada nos dois modos (`context_window_optimization`) |
+| Sem placa Vulkan | cai para RAM sozinho, sem quebrar o ditado |
+
+Ganhos medidos (áudio pt-BR de 20 s):
+
+| Cenário | Antes | Depois |
+|---|---|---|
+| GPU | 0,88 s | **0,62 s** |
+| CPU (14 núcleos físicos) | 26,6 s | **16,6 s** |
+
+> Threads lógicas (SMT) foram medidas e são **catastróficas** no whisper.cpp
+> (28 threads = 124 s × 14 threads = 16,6 s) — por isso o FrancosVox nunca as usa.
+
+### Modelo: qualidade × economia
+
+O padrão é o **fp16** (`large-v3-turbo`, ~1,6 GB) — melhor precisão. Nas
+Configurações há o modo **econômico (q5, ~548 MB)**, que usa cerca de 1 GB menos
+de memória. Nos testes com português falado (narração e áudio de notícia com
+números como “R$ 254 bilhões” e “190,5”) o texto saiu **idêntico** ao fp16; num
+trecho difícil de 60 s houve só uma palavra de diferença. Por isso o fp16
+continua padrão e o q5 é opcional.
 
 ---
 
@@ -219,6 +266,8 @@ source_language = "pt"     # idioma de ENTRADA (o que você fala): pt, en, es, f
 target_language = "pt"     # idioma de SAÍDA (tradução): pt, en, es, fr, de, it
 language = "pt"            # decode do Whisper = idioma de ENTRADA (escrito pelo painel)
 translate = false          # IGNORADO por esta versão do Voxtype — fica false
+context_window_optimization = true  # ganho grande sem perder qualidade
+# threads: o francosvox-start define VOXTYPE_THREADS (núcleos físicos − 1, máx 16)
 gpu_isolation = false      # modelo fica na memória (sem recarregar a cada ditado)
 
 [output]

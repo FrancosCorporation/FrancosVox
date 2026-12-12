@@ -24,7 +24,10 @@ language = "pt"
                          # A saída escolhida é traduzida DEPOIS pelo tradutor local.
 translate = false
                          # binário: true x false dão o mesmo texto) — fica false
-threads = 8              # ajuda em CPUs sem GPU
+threads = 8              # valor de reserva — o francosvox-start sobrescreve com
+                         # VOXTYPE_THREADS calculado (núcleos físicos - 1, máx 16)
+context_window_optimization = true   # grande ganho sem perda de qualidade:
+                         # GPU 0,88s -> 0,62s | CPU 26,6s -> 16,6s (áudio de 20s)
 gpu_isolation = false    # mantém o modelo na memória — evita recarregar
                          # a cada ditado, o que parecia "demora para renderizar"
 
