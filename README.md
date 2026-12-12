@@ -189,6 +189,27 @@ whisper_init_with_params_no_state: use gpu = 1
 
 ---
 
+## ⌨️ Linha de comando (`francosvox`)
+
+O ícone da barra superior pode desaparecer (ou o reinício pelo menu ficar
+inacessível) — o comando `francosvox` funciona de qualquer terminal:
+
+```bash
+francosvox restart    # reinicia o daemon (limpa GPU/OSD/estado travado)
+francosvox status     # estado atual (padrão quando sem comando)
+francosvox start      # inicia o daemon se não estiver rodando
+francosvox stop       # para o daemon e o OSD
+francosvox log -f     # acompanha /tmp/francosvox.log em tempo real
+francosvox gpu        # confere se a GPU (Vulkan) está sendo usada
+francosvox tray       # relança o ícone da barra superior
+```
+
+> `francosvox restart` mata o processo antigo, remove o `audio.sock` órfão,
+> sobe o binário Vulkan de novo e revalida GPU/OSD — use quando a transcrição
+> ficar lenta ou a GPU parecer travada.
+
+---
+
 ## ⚙️ Configuração essencial
 
 ```toml
@@ -237,6 +258,7 @@ file_path = "/tmp/francosvox-transcript.txt"
 | Teclas presas (Ctrl travado) | Injeção interrompida no meio — rode `bash francosvox-keys-reset` para liberar |
 | Texto some na transcrição | O pop-up do GNOME rouba o foco do teclado — notificações desligadas (feedback pelo OSD) |
 | Transcrição lenta (CPU 100%) | Confira que `francosvox-start` está usando o binário Vulkan (`grep -i vulkan /tmp/francosvox.log`) |
+| Transcrição lenta / GPU travada depois de horas de uso | `francosvox restart` (reinicia o daemon e descarta estado preso na GPU/OSD) |
 | Caracteres ABNT2 trocados | A colagem via clipboard não digita teclas — acentos saem corretos |
 | Onda do OSD congelada | Socket de áudio órfão de um reinício corrido — rode `bash scripts/francosvox-start` (limpa o `audio.sock` e recria a conexão) |
 | Saída traduzida cola o texto original | Tradutor local encerrado pelo watchdog (10 min ocioso) — ele **reinicia sozinho** no próximo ditado; se persistir, `bash ~/.local/bin/francosvox-translate-start` |
