@@ -16,17 +16,22 @@ import os
 import re
 import subprocess
 import sys
+import threading
 
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Gdk
+from gi.repository import Gtk, Gdk, GLib
 
 CONFIG_DIR = os.path.expanduser("~/.config/voxtype")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.toml")
 MODE_FILE = os.path.join(CONFIG_DIR, "output_mode")
 REPO_PATH_FILE = os.path.expanduser("~/.local/share/francosvox/repo_path")
 RUNTIME_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "voxtype")
+STATE_DIR = os.path.expanduser("~/.config/francosvox")
+BACKEND_FILE = os.path.join(STATE_DIR, "backend")
+MODELS_DIR = os.path.expanduser("~/.local/share/voxtype/models")
+Q5_FILE = os.path.join(MODELS_DIR, "ggml-large-v3-turbo-q5_0.bin")
 
 GNOME_BASE = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/"
 KEYBINDING_HELPER = os.path.expanduser("~/.local/bin/francosvox-keybinding")
@@ -150,6 +155,62 @@ def write_mode(mode):
         f.write(mode + "\n")
 
 
+def script_path(name):
+    """Script auxiliar instalado (~/.local/bin) ou direto do repo."""
+    installed = os.path.expanduser(f"~/.local/bin/{name}")
+    if os.access(installed, os.X_OK):
+        return installed
+    repo = os.path.join(repo_dir(), "scripts", name)
+    return repo if os.access(repo, os.X_OK) else name
+
+
+def gpu_available():
+    try:
+        return subprocess.run([script_path("francosvox-backend"), "gpu-available"],
+                              timeout=20).returncode == 0
+    except Exception:
+        return False
+
+
+def gpu_name():
+    try:
+        out = subprocess.run([script_path("francosvox-backend"), "gpu-name"],
+                             capture_output=True, text=True, timeout=20)
+        return out.stdout.strip() or "Vulkan"
+    except Exception:
+        return "Vulkan"
+
+
+def read_backend():
+    """Backend salvo; sem escolha, detecta (GPU se existir placa, senão RAM)."""
+    try:
+        with open(BACKEND_FILE) as f:
+            b = f.read().strip()
+        if b in ("gpu", "ram"):
+            return b
+    except OSError:
+        pass
+    return "gpu" if gpu_available() else "ram"
+
+
+def save_backend(backend):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(BACKEND_FILE, "w") as f:
+        f.write(backend + "\n")
+
+
+def model_active():
+    """q5 quando o nome canônico aponta para o arquivo quantizado."""
+    canonical = os.path.join(MODELS_DIR, "ggml-large-v3-turbo.bin")
+    if os.path.islink(canonical):
+        return "q5" if "q5_0" in (os.readlink(canonical) or "") else "fp16"
+    return "fp16"
+
+
+def q5_downloaded():
+    return os.path.isfile(Q5_FILE) and os.path.getsize(Q5_FILE) > 300_000_000
+
+
 def repo_dir():
     try:
         with open(REPO_PATH_FILE) as f:
@@ -167,7 +228,7 @@ def restart_daemon():
     except OSError:
         pass
     subprocess.Popen(
-        ["bash", os.path.join(repo_dir(), "scripts", "francosvox-start")],
+        ["bash", os.path.join(repo_dir(), "scripts", "francosvox-start"), "--restart"],
         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -270,7 +331,7 @@ class HotkeyCapture(Gtk.Entry):
 class SettingsPanel(Gtk.Window):
     def __init__(self):
         super().__init__(title="FrancosVox — Configurações")
-        self.set_default_size(460, 320)
+        self.set_default_size(500, 620)
         self.set_resizable(False)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_border_width(18)
@@ -341,6 +402,52 @@ class SettingsPanel(Gtk.Window):
         row.pack_start(self.paste_switch, False, False, 0)
         box.pack_start(row, False, False, 0)
 
+        # --- Processamento (GPU x RAM) ---
+        box.pack_start(Gtk.Separator(), False, False, 4)
+        lbl_proc = Gtk.Label(label="Processamento")
+        lbl_proc.set_halign(Gtk.Align.START)
+        lbl_proc.get_style_context().add_class("dim-label")
+        box.pack_start(lbl_proc, False, False, 0)
+
+        self.gpu_ok = gpu_available()
+        proc_row = Gtk.Box(spacing=18)
+        self.radio_gpu = Gtk.RadioButton.new_with_label_from_widget(
+            None, f"Placa de vídeo (GPU) — {gpu_name()}" if self.gpu_ok
+            else "Placa de vídeo (GPU) — não encontrada")
+        self.radio_gpu.set_sensitive(self.gpu_ok)
+        self.radio_gpu.set_tooltip_text(
+            "Processa na placa Vulkan. Mais rápido e não ocupa a CPU.")
+        proc_row.pack_start(self.radio_gpu, False, False, 0)
+
+        self.radio_ram = Gtk.RadioButton.new_with_label_from_widget(
+            self.radio_gpu, "Memória RAM (CPU)")
+        self.radio_ram.set_tooltip_text(
+            "Processa na CPU com threads automáticas (núcleos físicos − 1).\n"
+            "Funciona em qualquer máquina, sem placa dedicada.")
+        proc_row.pack_start(self.radio_ram, False, False, 0)
+        box.pack_start(proc_row, False, False, 0)
+
+        if read_backend() == "ram" or not self.gpu_ok:
+            self.radio_ram.set_active(True)
+        else:
+            self.radio_gpu.set_active(True)
+
+        # --- Modelo (qualidade x economia) ---
+        lbl_model = Gtk.Label(label="Modelo de transcrição")
+        lbl_model.set_halign(Gtk.Align.START)
+        lbl_model.get_style_context().add_class("dim-label")
+        box.pack_start(lbl_model, False, False, 0)
+
+        self.model = Gtk.ComboBoxText()
+        self.model.append("fp16", "Alta qualidade (fp16) — padrão, ~1,6 GB")
+        self.model.append("q5", "Econômico (q5) — usa ~1 GB menos"
+                                + ("" if q5_downloaded() else " · baixa ~548 MB"))
+        self.model.set_active_id(model_active())
+        self.model.set_tooltip_text(
+            "O fp16 é o padrão e tem a melhor precisão.\n"
+            "O q5 usa menos memória; nos testes em pt-BR o texto saiu igual.")
+        box.pack_start(self.model, False, False, 0)
+
         # --- Botões ---
         btn_box = Gtk.Box(spacing=8)
         btn_box.set_halign(Gtk.Align.END)
@@ -354,6 +461,7 @@ class SettingsPanel(Gtk.Window):
         btn_ok.get_style_context().add_class("suggested-action")
         btn_ok.connect("clicked", self.on_apply)
         btn_box.pack_start(btn_ok, False, False, 0)
+        self.btn_ok = btn_ok
 
         self.connect("destroy", Gtk.main_quit)
         self.show_all()
@@ -388,11 +496,80 @@ class SettingsPanel(Gtk.Window):
         # 3) Modo de inserção
         write_mode("paste" if self.paste_switch.get_active() else "type")
 
-        # Aplica idioma/tradução reiniciando o daemon
-        if changed:
-            restart_daemon()
+        # 4) Processamento (GPU x RAM) e modelo (fp16 x q5)
+        new_backend = "gpu" if self.radio_gpu.get_active() else "ram"
+        new_model = self.model.get_active_id() or "fp16"
+        backend_changed = new_backend != read_backend()
+        model_changed = new_model != model_active()
 
+        if model_changed and new_model == "q5" and not q5_downloaded():
+            dlg = Gtk.MessageDialog(
+                self, 0, Gtk.MessageType.QUESTION, Gtk.ButtonsType.YES_NO,
+                "Baixar o modelo econômico?")
+            dlg.format_secondary_text(
+                "O q5 usa ~548 MB de download (uma vez) e cerca de 1 GB menos "
+                "de memória. Nos testes em português o texto saiu igual ao "
+                "modelo de alta qualidade. Deseja baixar agora?")
+            resp = dlg.run()
+            dlg.destroy()
+            if resp != Gtk.ResponseType.YES:
+                return
+            self.btn_ok.set_sensitive(False)
+            self.btn_ok.set_label("Baixando…")
+            threading.Thread(
+                target=self._download_q5,
+                args=(new_backend, backend_changed), daemon=True).start()
+            return
+
+        self._apply_backend_model(new_backend, new_model,
+                                  backend_changed, model_changed, changed)
         self.destroy()
+
+    def _download_q5(self, backend, backend_changed):
+        try:
+            ok = subprocess.run(
+                [script_path("francosvox-model"), "download-q5"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        except Exception:
+            ok = False
+        GLib.idle_add(self._after_download, ok, backend, backend_changed)
+
+    def _after_download(self, ok, backend, backend_changed):
+        self.btn_ok.set_sensitive(True)
+        self.btn_ok.set_label("Aplicar")
+        if not ok:
+            dlg = Gtk.MessageDialog(
+                self, 0, Gtk.MessageType.ERROR, Gtk.ButtonsType.OK,
+                "Não foi possível baixar o modelo econômico.")
+            dlg.format_secondary_text(
+                "Verifique a conexão e tente de novo. Nada foi alterado.")
+            dlg.run()
+            dlg.destroy()
+            return False
+        if backend_changed:
+            save_backend(backend)
+        try:
+            subprocess.run([script_path("francosvox-model"), "q5"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+        restart_daemon()
+        self.destroy()
+        return False
+
+    def _apply_backend_model(self, backend, model, backend_changed,
+                             model_changed, lang_changed):
+        if backend_changed:
+            save_backend(backend)
+        if model_changed:
+            try:
+                subprocess.run([script_path("francosvox-model"), model],
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        if backend_changed or model_changed or lang_changed:
+            restart_daemon()
 
 
 def main():

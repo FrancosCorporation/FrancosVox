@@ -142,39 +142,106 @@ if [ "$RESTART" -eq 1 ]; then
     stop_daemon
 fi
 
-# ----- Detecta o binário Vulkan (GPU) -----
+# ----- Decide ONDE processar: GPU (Vulkan) ou RAM (CPU) -----
+# A escolha vem de ~/.config/francosvox/backend, gravada pela primeira execução
+# ou pelo painel de Configurações. Sem escolha, detecta a máquina.
+STATE_DIR="$HOME/.config/francosvox"
+BACKEND_HELPER=""
+for p in "$HOME/.local/bin/francosvox-backend" \
+         "$(dirname "$(readlink -f "$0")")/francosvox-backend"; do
+    [ -x "$p" ] && { BACKEND_HELPER="$p"; break; }
+done
+if [ -n "$BACKEND_HELPER" ]; then
+    BACKEND=$("$BACKEND_HELPER" detect 2>/dev/null || true)
+    AUTO_THREADS=$("$BACKEND_HELPER" threads 2>/dev/null || true)
+    GPU_NAME=$("$BACKEND_HELPER" gpu-name 2>/dev/null || true)
+else
+    BACKEND=""
+    AUTO_THREADS=""
+fi
+[ -n "$BACKEND" ] || BACKEND=gpu
+case "$AUTO_THREADS" in
+    ''|*[!0-9]*) AUTO_THREADS=$(( $(nproc 2>/dev/null || echo 2) / 2 )); [ "$AUTO_THREADS" -ge 1 ] || AUTO_THREADS=1 ;;
+esac
+
+# Threads: SEMPRE automático (núcleos físicos - 1, máx 16). Nunca SMT/lógicos.
+export VOXTYPE_THREADS="$AUTO_THREADS"
+
+# Placa de vídeo de verdade? (binário + dispositivo não-software)
+GPU_OK=0
+if [ -n "$BACKEND_HELPER" ]; then
+    "$BACKEND_HELPER" gpu-available >/dev/null 2>&1 && GPU_OK=1
+else
+    for p in "${VULKAN_CANDIDATES[@]}"; do [ -x "$p" ] && { GPU_OK=1; break; }; done
+fi
+if [ "$BACKEND" = "gpu" ] && [ "$GPU_OK" -eq 0 ]; then
+    warn "Backend GPU escolhido, mas nenhuma placa Vulkan foi encontrada."
+    warn "Usando RAM (CPU) nesta execução; troque em Configurações quando quiser."
+    BACKEND=ram
+fi
+
+# ----- Escolhe o binário do backend -----
 VULKAN_BIN=""
 for p in "${VULKAN_CANDIDATES[@]}"; do
-    if [ -x "$p" ]; then
-        VULKAN_BIN="$p"
-        break
-    fi
+    if [ -x "$p" ]; then VULKAN_BIN="$p"; break; fi
 done
+
+CPU_CANDIDATES=(
+    "/usr/lib/voxtype/voxtype-avx512"
+    "/usr/lib/voxtype/voxtype-avx2"
+    "/usr/local/lib/voxtype/voxtype-avx512"
+    "/usr/local/lib/voxtype/voxtype-avx2"
+    "$HOME/.local/lib/voxtype/voxtype-avx512"
+    "$HOME/.local/lib/voxtype/voxtype-avx2"
+)
+cpu_bin() {
+    local p
+    if grep -q avx512f /proc/cpuinfo 2>/dev/null; then
+        for p in "${CPU_CANDIDATES[@]}"; do
+            case "$p" in *avx512*) [ -x "$p" ] && { echo "$p"; return 0; } ;; esac
+        done
+    fi
+    for p in "${CPU_CANDIDATES[@]}"; do
+        case "$p" in *avx2*) [ -x "$p" ] && { echo "$p"; return 0; } ;; esac
+    done
+    return 1
+}
+
+DAEMON_BIN=""
+if [ "$BACKEND" = "gpu" ] && [ -n "$VULKAN_BIN" ]; then
+    DAEMON_BIN="$VULKAN_BIN"
+    # Flash attention acelera muito na GPU (medido: 0,88 s -> 0,62 s).
+    export VOXTYPE_FLASH_ATTENTION=1
+    ok "Processamento pela GPU: ${GPU_NAME:-Vulkan} — $VULKAN_BIN"
+elif [ "$BACKEND" = "ram" ]; then
+    DAEMON_BIN=$(cpu_bin || true)
+    # Flash attention ATRAPALHA na CPU (medido: 16,6 s -> 26,2 s). Fica desligado.
+    export VOXTYPE_FLASH_ATTENTION=0
+    if [ -n "$DAEMON_BIN" ]; then
+        ok "Processamento pela RAM (CPU): $AUTO_THREADS threads — $DAEMON_BIN"
+    else
+        DAEMON_BIN="voxtype"
+        info "Binários AVX não encontrados; usando o voxtype padrão com $AUTO_THREADS threads."
+    fi
+else
+    # Backend GPU pedido mas binário Vulkan ausente: cai para CPU sem quebrar.
+    DAEMON_BIN=$(cpu_bin || true)
+    export VOXTYPE_FLASH_ATTENTION=0
+    [ -n "$DAEMON_BIN" ] || DAEMON_BIN="voxtype"
+    warn "Binário Vulkan não encontrado; seguindo pela CPU ($AUTO_THREADS threads)."
+fi
 
 ACTIVE_BIN=""
 if [ -e "$VOXTYPE_BIN" ]; then
     ACTIVE_BIN=$(readlink -f "$VOXTYPE_BIN")
 fi
-
-echo "🔍 Backend ativo atual: ${ACTIVE_BIN:-voxtype (desconhecido)}"
-
-DAEMON_BIN="voxtype"
-if [ -n "$VULKAN_BIN" ]; then
-    ok "Binário Vulkan encontrado: $VULKAN_BIN"
-    DAEMON_BIN="$VULKAN_BIN"
-else
-    # O wrapper /usr/bin/voxtype suporta VOXTYPE_GPU=1 (executa voxtype-vulkan).
-    # Usado como fallback quando o .deb não expõe o binário em /usr/lib/voxtype.
-    warn "Binário Vulkan NÃO encontrado em /usr/lib/voxtype/."
-    warn "Tentando via wrapper com VOXTYPE_GPU=1 (funciona no .deb 0.7.1+)."
-    export VOXTYPE_GPU=1
-fi
+info "Backend escolhido: $BACKEND | threads: $AUTO_THREADS | atalho do sistema: ${ACTIVE_BIN:-voxtype}"
 
 # ----- Inicia o daemon -----
 # IMPORTANTE: em instalações .deb, /usr/bin/voxtype é um symlink para o binário
-# CPU/GPU escolhido pelo `voxtype setup gpu`. A variável VOXTYPE_GPU=1 SÓ funciona
-# no wrapper do AppImage — por isso aqui executamos o binário Vulkan diretamente.
-echo "🚀 Iniciando Voxtype com GPU (Vulkan)..."
+# CPU/GPU escolhido pelo `voxtype setup gpu`. Executamos o binário do backend
+# escolhido diretamente para não depender do symlink do sistema.
+echo "🚀 Iniciando Voxtype ($BACKEND)..."
 setsid nohup env "$DAEMON_BIN" daemon > /tmp/francosvox.log 2>&1 < /dev/null 8>&- &
 disown
 
@@ -193,7 +260,7 @@ else
     exit 1
 fi
 
-if [ -n "$VULKAN_BIN" ]; then
+if [ "$BACKEND" = "gpu" ]; then
     if grep -q "ggml_vulkan\|use gpu = 1\|Found .* Vulkan devices" /tmp/francosvox.log 2>/dev/null; then
         ok "GPU (Vulkan) em uso! Transcrição rápida."
     else
@@ -201,6 +268,8 @@ if [ -n "$VULKAN_BIN" ]; then
         info "O modelo carrega na 1ª gravação — confira após o 1º ditado:"
         info "    grep -i vulkan /tmp/francosvox.log"
     fi
+else
+    ok "Processando na RAM/CPU com $AUTO_THREADS threads (ajustado à máquina)."
 fi
 
 # Garante o tradutor local (libretranslate :5000) para saídas traduzidas

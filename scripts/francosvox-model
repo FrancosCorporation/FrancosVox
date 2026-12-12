@@ -1,0 +1,108 @@
+#!/bin/bash
+# =============================================================================
+# francosvox-model — escolhe o modelo Whisper do FrancosVox
+#
+#   fp16  large-v3-turbo em fp16 (~1,6 GB em RAM/VRAM) — padrão, alta qualidade
+#   q5    large-v3-turbo quantizado q5_0 (~548 MB) — menos RAM, qualidade
+#         equivalente nos testes com pt-BR (download opcional, ~548 MB)
+#
+# O Voxtype só aceita os nomes fixos de modelo; por isso a troca é feita no
+# arquivo ggml-large-v3-turbo.bin (symlink para o q5 quando ele está ativo).
+#
+# Uso: francosvox-model [status|fp16|q5]
+# =============================================================================
+set -u
+
+MODELS_DIR="$HOME/.local/share/voxtype/models"
+F16="$MODELS_DIR/ggml-large-v3-turbo.bin"
+F16_KEEP="$MODELS_DIR/ggml-large-v3-turbo-f16.bin"
+Q5="$MODELS_DIR/ggml-large-v3-turbo-q5_0.bin"
+Q5_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
+STATE_DIR="$HOME/.config/francosvox"
+
+ok()   { echo "✅ $*"; }
+info() { echo "ℹ️  $*"; }
+warn() { echo "⚠️  $*" >&2; }
+die()  { echo "❌ $*" >&2; exit 1; }
+
+current() {
+    if [ -L "$F16" ]; then
+        case "$(readlink "$F16" 2>/dev/null)" in
+            *q5_0*) echo "q5" ;;
+            *)      echo "fp16" ;;
+        esac
+    else
+        echo "fp16"
+    fi
+}
+
+size_of() {
+    du -h "$1" 2>/dev/null | cut -f1
+}
+
+download_q5() {
+    command -v curl >/dev/null 2>&1 || die "curl não encontrado (sudo apt install curl)"
+    mkdir -p "$MODELS_DIR"
+    info "Baixando modelo econômico q5_0 (~548 MB, uma vez só)..."
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a FrancosVox -u low -t 5000 "FrancosVox" \
+            "Baixando modelo econômico (~548 MB)..." 2>/dev/null || true
+    fi
+    if ! curl -fL --progress-bar -o "$Q5.part" "$Q5_URL"; then
+        rm -f "$Q5.part"
+        die "Falha ao baixar o modelo q5. Verifique a conexão e tente de novo."
+    fi
+    # 548 MB; exige pelo menos 300 MB para não aceitar download truncado
+    if [ ! -s "$Q5.part" ] || [ "$(stat -c %s "$Q5.part" 2>/dev/null || echo 0)" -lt 300000000 ]; then
+        rm -f "$Q5.part"
+        die "Download do q5 incompleto. Tente novamente."
+    fi
+    mv "$Q5.part" "$Q5"
+    ok "Modelo q5 baixado ($(size_of "$Q5"))"
+}
+
+use_q5() {
+    [ -s "$Q5" ] || download_q5
+    # Guarda o fp16 original antes de apontar o nome canônico para o q5
+    if [ -L "$F16" ]; then
+        rm -f "$F16"
+    elif [ -s "$F16" ] && [ ! -e "$F16_KEEP" ]; then
+        mv "$F16" "$F16_KEEP"
+    fi
+    [ -e "$F16_KEEP" ] || warn "Arquivo fp16 original não encontrado; só o q5 ficará disponível."
+    ln -sfn "$Q5" "$F16"
+    mkdir -p "$STATE_DIR" && printf 'q5\n' > "$STATE_DIR/model"
+    ok "Modelo econômico ativo (q5_0, $(size_of "$Q5"))"
+    info "Qualidade: nos testes em pt-BR o texto saiu igual ao fp16."
+}
+
+use_fp16() {
+    if [ -L "$F16" ]; then
+        rm -f "$F16"
+    fi
+    if [ ! -s "$F16" ]; then
+        if [ -s "$F16_KEEP" ]; then
+            mv "$F16_KEEP" "$F16"
+        else
+            die "Modelo fp16 ausente. Rode: voxtype setup --download --model large-v3-turbo"
+        fi
+    fi
+    mkdir -p "$STATE_DIR" && printf 'fp16\n' > "$STATE_DIR/model"
+    ok "Modelo alta qualidade ativo (fp16, $(size_of "$F16"))"
+}
+
+case "${1:-status}" in
+    status)
+        case "$(current)" in
+            q5)   echo "Modelo: q5_0 (econômico, $(size_of "$Q5"))" ;;
+            fp16) echo "Modelo: fp16 (alta qualidade, $(size_of "$F16"))" ;;
+        esac
+        ;;
+    fp16|alta|qualidade) use_fp16 ;;
+    q5|economico|econômico) use_q5 ;;
+    download-q5) [ -s "$Q5" ] && ok "q5 já baixado" || download_q5 ;;
+    *)
+        echo "Uso: francosvox-model [status|fp16|q5]" >&2
+        exit 1
+        ;;
+esac

@@ -130,6 +130,12 @@ cmd_status() {
         esac
     fi
 
+    local bh
+    bh=$(helper francosvox-backend 2>/dev/null || true)
+    if [ -n "$bh" ]; then
+        echo "   $(bash "$bh" status | head -n1)"
+    fi
+
     case "${state:-}" in
         recording)    echo "   Ditado: 🎤 gravando" ;;
         transcribing) echo "   Ditado: ⏳ transcrevendo" ;;
@@ -146,7 +152,14 @@ cmd_status() {
     fi
 
     if [ -s "$MODEL_FILE" ]; then
-        echo "   Modelo: $(basename "$MODEL_FILE") ($(du -h "$MODEL_FILE" 2>/dev/null | cut -f1))"
+        local mh mlabel
+        mh=$(helper francosvox-model 2>/dev/null || true)
+        if [ -n "$mh" ]; then
+            mlabel=$(bash "$mh" status 2>/dev/null || true)
+            echo "   ${mlabel:-Modelo: $(basename "$MODEL_FILE") ($(du -h "$MODEL_FILE" 2>/dev/null | cut -f1))}"
+        else
+            echo "   Modelo: $(basename "$MODEL_FILE") ($(du -h "$MODEL_FILE" 2>/dev/null | cut -f1))"
+        fi
     else
         warn "Modelo large-v3-turbo AUSENTE (será baixado no próximo start)"
     fi
@@ -161,6 +174,50 @@ cmd_start() {
     exec bash "$start"
 }
 
+cmd_backend() {
+    local h mode="${1:-status}"
+    h=$(helper francosvox-backend) || die "francosvox-backend não encontrado (rode scripts/apply.sh)"
+    case "$mode" in
+        status|"")
+            exec bash "$h" status
+            ;;
+        gpu|ram|auto)
+            bash "$h" "$mode" || exit 1
+            info "Reiniciando o daemon no novo backend..."
+            cmd_restart
+            ;;
+        *)
+            die "Uso: francosvox backend [gpu|ram|auto]"
+            ;;
+    esac
+}
+
+cmd_model() {
+    local h mode="${1:-status}"
+    h=$(helper francosvox-model) || die "francosvox-model não encontrado (rode scripts/apply.sh)"
+    case "$mode" in
+        status|"")
+            exec bash "$h" status
+            ;;
+        fp16|q5|download-q5)
+            bash "$h" "$mode" || exit 1
+            if [ "$mode" != "download-q5" ]; then
+                info "Reiniciando o daemon para carregar o modelo escolhido..."
+                cmd_restart
+            fi
+            ;;
+        *)
+            die "Uso: francosvox model [fp16|q5|download-q5]"
+            ;;
+    esac
+}
+
+cmd_setup() {
+    local h
+    h=$(helper francosvox-firstrun) || die "francosvox-firstrun não encontrado (rode scripts/apply.sh)"
+    exec python3 "$h"
+}
+
 cmd_restart() {
     local start pid
     start=$(helper francosvox-start) || die "francosvox-start não encontrado (rode scripts/apply.sh)"
@@ -172,6 +229,12 @@ cmd_restart() {
     else
         info "Daemon parado; iniciando do zero..."
     fi
+
+    # Se o daemon antigo foi iniciado por um shell sem sessão gráfica (SSH),
+    # o ícone da bandeja ainda tem DISPLAY/WAYLAND/DBUS válidos: completa com ele.
+    local tpid
+    tpid=$(tray_pid)
+    [ -n "$tpid" ] && import_session_env "$tpid"
 
     # A bandeja mostra "⟳ reiniciando" enquanto a flag existir; o
     # francosvox-start a remove ao terminar (trap EXIT).
@@ -352,6 +415,11 @@ Uso: francosvox <comando>
   status      mostra o estado atual (padrão quando sem comando)
   log [-f]    mostra o log (/tmp/francosvox.log); -f acompanha em tempo real
   gpu         confere se a GPU (Vulkan) está sendo usada
+  backend     mostra/define onde processar: gpu (placa) ou ram (CPU)
+                francosvox backend gpu|ram|auto
+  model       mostra/troca o modelo: fp16 (alta qualidade) ou q5 (econômico)
+                francosvox model fp16|q5
+  setup       reabre o assistente de primeira execução (GPU x RAM)
   tray        relança o ícone da barra superior (--force para reiniciá-lo)
   help        esta ajuda
 
@@ -376,6 +444,9 @@ case "$cmd" in
     status|estado)       cmd_status ;;
     log|logs)            cmd_log "$@" ;;
     gpu)                 cmd_gpu ;;
+    backend|processamento) cmd_backend "$@" ;;
+    model|modelo)        cmd_model "$@" ;;
+    setup|assistente)    cmd_setup ;;
     tray|icone|ícone)    cmd_tray "$@" ;;
     help|-h|--help|ajuda) usage ;;
     version|-v|--version)

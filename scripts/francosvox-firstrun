@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""FrancosVox — primeira execução: escolha onde processar.
+
+Na primeira vez que o FrancosVox sobe, mostra duas opções:
+
+  GPU  — usa a placa de vídeo (Vulkan). Muito mais rápido.
+  RAM  — usa a CPU. Funciona em qualquer máquina, sem placa dedicada.
+
+A escolha é salva em ~/.config/francosvox/backend e o daemon sobe já nela.
+Depois disso, a troca fica no painel de Configurações (ícone da barra).
+
+Uso:
+  francosvox-firstrun           mostra o assistente (se ainda não configurado)
+  francosvox-firstrun --start   usado no login: sobe o daemon, mostrando o
+                                assistente só quando ainda não há escolha
+"""
+import os
+import subprocess
+import sys
+
+STATE_DIR = os.path.expanduser("~/.config/francosvox")
+BACKEND_FILE = os.path.join(STATE_DIR, "backend")
+REPO_PATH_FILE = os.path.expanduser("~/.local/share/francosvox/repo_path")
+
+
+def helper(name):
+    """Localiza um script do FrancosVox (instalado ou no repo)."""
+    for p in (os.path.expanduser(f"~/.local/bin/{name}"),
+              os.path.join(repo_dir(), "scripts", name)):
+        if os.access(p, os.X_OK):
+            return p
+    return name
+
+
+def repo_dir():
+    try:
+        with open(REPO_PATH_FILE) as f:
+            return f.read().strip()
+    except OSError:
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def run_helper(name, *args):
+    try:
+        out = subprocess.run([helper(name), *args], capture_output=True,
+                             text=True, timeout=20)
+        return out.stdout.strip(), out.returncode
+    except Exception:
+        return "", 1
+
+
+def configured():
+    try:
+        with open(BACKEND_FILE) as f:
+            return f.read().strip() in ("gpu", "ram")
+    except OSError:
+        return False
+
+
+def gpu_available():
+    _, rc = run_helper("francosvox-backend", "gpu-available")
+    return rc == 0
+
+
+def start_daemon():
+    """Sobe o daemon em segundo plano com o backend já gravado."""
+    script = os.path.join(repo_dir(), "scripts", "francosvox-start")
+    if not os.access(script, os.X_OK):
+        script = "francosvox-start"
+    subprocess.Popen(["bash", script], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def save_backend(backend):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(BACKEND_FILE, "w") as f:
+        f.write(backend + "\n")
+
+
+def detect_default():
+    return "gpu" if gpu_available() else "ram"
+
+
+def has_display():
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def show_wizard():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    gpu_ok = gpu_available()
+    gpu_name, _ = run_helper("francosvox-backend", "gpu-name")
+    cpu_name, _ = run_helper("francosvox-backend", "cpu-name")
+    threads, _ = run_helper("francosvox-backend", "threads")
+
+    win = Gtk.Window(title="FrancosVox — primeira execução")
+    win.set_default_size(480, 460)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    win.set_border_width(20)
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+    win.add(box)
+
+    title = Gtk.Label()
+    title.set_markup("<span size='large' weight='bold'>Onde o FrancosVox deve processar?</span>")
+    title.set_halign(Gtk.Align.START)
+    box.pack_start(title, False, False, 0)
+
+    sub = Gtk.Label(label="Escolha uma vez. Você pode trocar depois em "
+                          "Configurações, no ícone da barra superior.")
+    sub.set_halign(Gtk.Align.START)
+    sub.set_line_wrap(True)
+    sub.get_style_context().add_class("dim-label")
+    box.pack_start(sub, False, False, 0)
+
+    # --- GPU ---
+    gpu_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    gpu_radio = Gtk.RadioButton.new_with_label_from_widget(None, "Placa de vídeo (GPU)")
+    gpu_radio.set_sensitive(gpu_ok)
+    gpu_row.pack_start(gpu_radio, False, False, 0)
+    if gpu_ok:
+        gpu_info = f"⚡ Mais rápido — {gpu_name or 'Vulkan'}"
+    else:
+        gpu_info = "Não encontrada nesta máquina — use RAM"
+    lbl_gpu = Gtk.Label(label=gpu_info)
+    lbl_gpu.set_halign(Gtk.Align.START)
+    lbl_gpu.set_margin_start(28)
+    lbl_gpu.set_line_wrap(True)
+    lbl_gpu.get_style_context().add_class("dim-label")
+    gpu_row.pack_start(lbl_gpu, False, False, 0)
+    box.pack_start(gpu_row, False, False, 0)
+
+    # --- RAM ---
+    ram_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    ram_radio = Gtk.RadioButton.new_with_label_from_widget(gpu_radio, "Memória RAM (CPU)")
+    ram_row.pack_start(ram_radio, False, False, 0)
+    lbl_ram = Gtk.Label(
+        label=f"Funciona em qualquer PC — {cpu_name or 'processador'} · {threads or '?'} threads")
+    lbl_ram.set_halign(Gtk.Align.START)
+    lbl_ram.set_margin_start(28)
+    lbl_ram.set_line_wrap(True)
+    lbl_ram.get_style_context().add_class("dim-label")
+    ram_row.pack_start(lbl_ram, False, False, 0)
+    box.pack_start(ram_row, False, False, 0)
+
+    if gpu_ok:
+        gpu_radio.set_active(True)
+    else:
+        ram_radio.set_active(True)
+
+    # Já existe escolha salva? Começa nela (reabrir o assistente não “reseta”).
+    saved = ""
+    try:
+        with open(BACKEND_FILE) as f:
+            saved = f.read().strip()
+    except OSError:
+        pass
+    if saved == "ram":
+        ram_radio.set_active(True)
+    elif saved == "gpu" and gpu_ok:
+        gpu_radio.set_active(True)
+
+    note = Gtk.Label()
+    note.set_markup(
+        "<span size='small'>O modelo de alta qualidade (fp16) é o padrão. "
+        "Um modo econômico opcional fica em Configurações.</span>")
+    note.set_halign(Gtk.Align.START)
+    note.set_line_wrap(True)
+    note.get_style_context().add_class("dim-label")
+    box.pack_start(note, False, False, 0)
+
+    # --- Botões ---
+    btn_box = Gtk.Box(spacing=8)
+    btn_box.set_halign(Gtk.Align.END)
+    box.pack_end(btn_box, False, False, 0)
+
+    def on_save(_):
+        save_backend("gpu" if gpu_radio.get_active() else "ram")
+        start_daemon()
+        win.destroy()
+
+    btn = Gtk.Button(label="Salvar e iniciar")
+    btn.get_style_context().add_class("suggested-action")
+    btn.connect("clicked", on_save)
+    btn_box.pack_start(btn, False, False, 0)
+
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+def main():
+    start_mode = "--start" in sys.argv[1:]
+    if start_mode and configured():
+        start_daemon()
+        return
+    if start_mode and not has_display():
+        # Login sem sessão gráfica (SSH/headless): detecta e segue sem janela.
+        save_backend(detect_default())
+        start_daemon()
+        return
+    show_wizard()
+
+
+if __name__ == "__main__":
+    try:
+        start_mode = "--start" in sys.argv[1:]
+        # --start (login) só interrompe quando ainda falta escolha.
+        if start_mode and configured():
+            start_daemon()
+        else:
+            main()
+    except Exception as e:
+        print(f"francosvox-firstrun: {e}", file=sys.stderr)
+        # Em caso de falha gráfica, não deixa o login sem ditado.
+        if configured():
+            start_daemon()
+        else:
+            save_backend(detect_default())
+            start_daemon()

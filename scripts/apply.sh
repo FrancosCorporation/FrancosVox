@@ -55,12 +55,15 @@ cp "$ROOT_DIR/scripts/francosvox-type" ~/.local/bin/francosvox-type
 cp "$ROOT_DIR/scripts/francosvox-settings" ~/.local/bin/francosvox-settings
 cp "$ROOT_DIR/scripts/francosvox-start" ~/.local/bin/francosvox-start
 cp "$ROOT_DIR/scripts/francosvox" ~/.local/bin/francosvox
+cp "$ROOT_DIR/scripts/francosvox-backend" ~/.local/bin/francosvox-backend
+cp "$ROOT_DIR/scripts/francosvox-model" ~/.local/bin/francosvox-model
+cp "$ROOT_DIR/scripts/francosvox-firstrun" ~/.local/bin/francosvox-firstrun
 cp "$ROOT_DIR/scripts/francosvox-keybinding" ~/.local/bin/francosvox-keybinding
 cp "$ROOT_DIR/scripts/francosvox-keys-reset" ~/.local/bin/francosvox-keys-reset
 cp "$ROOT_DIR/scripts/francosvox-tray" ~/.local/bin/francosvox-tray
 cp "$ROOT_DIR/scripts/francosvox-translate-start" ~/.local/bin/francosvox-translate-start
 cp "$ROOT_DIR/scripts/notify-send-shim" ~/.local/bin/notify-send
-chmod +x ~/.local/bin/francosvox-osd ~/.local/bin/francosvox-toggle ~/.local/bin/francosvox-type ~/.local/bin/francosvox-settings ~/.local/bin/francosvox-start ~/.local/bin/francosvox ~/.local/bin/francosvox-keybinding ~/.local/bin/francosvox-keys-reset ~/.local/bin/francosvox-tray ~/.local/bin/francosvox-translate-start ~/.local/bin/notify-send
+chmod +x ~/.local/bin/francosvox-osd ~/.local/bin/francosvox-toggle ~/.local/bin/francosvox-type ~/.local/bin/francosvox-settings ~/.local/bin/francosvox-start ~/.local/bin/francosvox ~/.local/bin/francosvox-backend ~/.local/bin/francosvox-model ~/.local/bin/francosvox-firstrun ~/.local/bin/francosvox-keybinding ~/.local/bin/francosvox-keys-reset ~/.local/bin/francosvox-tray ~/.local/bin/francosvox-translate-start ~/.local/bin/notify-send
 
 # Limpeza de nomes antigos (voxtype-*) + symlink exigido pelo daemon:
 # o binário do Voxtype procura o OSD pelo nome hardcoded "voxtype-osd" no PATH.
@@ -122,12 +125,12 @@ cat > ~/.config/autostart/francosvox.desktop <<EOF
 [Desktop Entry]
 Type=Application
 Name=FrancosVox
-Comment=Daemon de ditado por voz com GPU (Ctrl+Shift+Espaço)
-Exec=bash -c 'for i in {1..30}; do pgrep -x ydotoold >/dev/null 2>&1 && break; sleep 1; done; exec bash $ROOT_DIR/scripts/francosvox-start'
+Comment=Ditado por voz com escolha de GPU/RAM (Ctrl+Shift+Espaço)
+Exec=bash -c 'for i in {1..30}; do pgrep -x ydotoold >/dev/null 2>&1 && break; sleep 1; done; exec python3 $HOME/.local/bin/francosvox-firstrun --start'
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
-ok "autostart do daemon instalado (sobe sozinho no login, aguarda ydotoold)"
+ok "autostart instalado (1ª vez pergunta GPU ou RAM; depois sobe direto)"
 
 cat > ~/.config/autostart/francosvox-tray.desktop <<EOF
 [Desktop Entry]

@@ -20,6 +20,9 @@ from gi.repository import AyatanaAppIndicator3 as AppIndicator, Gtk, GLib
 RUNTIME_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "voxtype")
 STATE_FILE = os.path.join(RUNTIME_DIR, "state")
 RESTART_FLAG = os.path.join(RUNTIME_DIR, "restarting")
+STATE_DIR = os.path.expanduser("~/.config/francosvox")
+BACKEND_FILE = os.path.join(STATE_DIR, "backend")
+MODELS_DIR = os.path.expanduser("~/.local/share/voxtype/models")
 LABELS = {"idle": "🎙️", "recording": "🎤", "transcribing": "⏳"}
 
 ASSETS_DIR = os.path.expanduser("~/.local/share/francosvox/assets")
@@ -62,8 +65,68 @@ def on_menu_restart(_):
     spawn(["bash", os.path.expanduser("~/.local/bin/francosvox-start"), "--restart"])
 
 
+def read_backend():
+    try:
+        with open(BACKEND_FILE) as f:
+            b = f.read().strip()
+        if b in ("gpu", "ram"):
+            return b
+    except OSError:
+        pass
+    # Sem escolha: pergunta ao helper (GPU se houver placa, senão RAM).
+    try:
+        out = subprocess.run(
+            [os.path.expanduser("~/.local/bin/francosvox-backend"), "detect"],
+            capture_output=True, text=True, timeout=20)
+        if out.stdout.strip() in ("gpu", "ram"):
+            return out.stdout.strip()
+    except Exception:
+        pass
+    return "ram"
+
+
+def model_active():
+    canonical = os.path.join(MODELS_DIR, "ggml-large-v3-turbo.bin")
+    if os.path.islink(canonical):
+        return "q5" if "q5_0" in (os.readlink(canonical) or "") else "fp16"
+    return "fp16"
+
+
+def on_set_backend(backend):
+    try:
+        subprocess.run(
+            [os.path.expanduser("~/.local/bin/francosvox-backend"), backend],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    except Exception:
+        pass
+    on_menu_restart(None)
+    GLib.timeout_add(500, lambda: (refresh_menu(), False)[1])
+    return False
+
+
+def _later_restart():
+    on_menu_restart(None)
+    refresh_menu()
+    return False
+
+
+def on_set_model(model):
+    spawn(["bash", os.path.expanduser("~/.local/bin/francosvox-model"), model])
+    # O modelo é trocado por symlink; reinicia para carregar o novo arquivo.
+    GLib.timeout_add(1500, _later_restart)
+    return False
+
+
 def on_menu_quit(_):
     Gtk.main_quit()
+
+
+IND = None
+
+
+def refresh_menu():
+    if IND is not None:
+        IND.set_menu(build_menu())
 
 
 def build_menu():
@@ -71,6 +134,36 @@ def build_menu():
     it = Gtk.MenuItem(label="Configurações…")
     it.connect("activate", on_menu_settings)
     menu.append(it)
+
+    # --- Processamento (GPU x RAM) ---
+    backend = read_backend()
+    proc_item = Gtk.MenuItem(label=f"Processamento ({'GPU' if backend == 'gpu' else 'RAM'})")
+    proc_menu = Gtk.Menu()
+    rg = Gtk.RadioMenuItem(label="Placa de vídeo (GPU)")
+    rr = Gtk.RadioMenuItem.new_with_label_from_widget(rg, "Memória RAM (CPU)")
+    (rg if backend == "gpu" else rr).set_active(True)
+    rg.connect("activate", lambda _: on_set_backend("gpu"))
+    rr.connect("activate", lambda _: on_set_backend("ram"))
+    proc_menu.append(rg)
+    proc_menu.append(rr)
+    proc_item.set_submenu(proc_menu)
+    menu.append(proc_item)
+
+    # --- Modelo (qualidade x economia) ---
+    model = model_active()
+    model_item = Gtk.MenuItem(label=f"Modelo ({'econômico' if model == 'q5' else 'alta qualidade'})")
+    model_menu = Gtk.Menu()
+    mf = Gtk.RadioMenuItem(label="Alta qualidade (fp16)")
+    mq = Gtk.RadioMenuItem.new_with_label_from_widget(mf, "Econômico (q5)")
+    (mq if model == "q5" else mf).set_active(True)
+    mf.connect("activate", lambda _: on_set_model("fp16"))
+    mq.connect("activate", lambda _: on_set_model("q5"))
+    model_menu.append(mf)
+    model_menu.append(mq)
+    model_item.set_submenu(model_menu)
+    menu.append(model_item)
+
+    menu.append(Gtk.SeparatorMenuItem())
     it = Gtk.MenuItem(label="Reiniciar daemon")
     it.connect("activate", on_menu_restart)
     menu.append(it)
@@ -92,11 +185,13 @@ def main():
     def icon_path(preferred, fallback):
         return preferred if os.path.exists(preferred) else fallback
 
-    ind = AppIndicator.Indicator.new(
+    global IND
+    IND = AppIndicator.Indicator.new(
         "francosvox", icon_path(ICON_MIC_PATH, FALLBACK_MIC),
         AppIndicator.IndicatorCategory.APPLICATION_STATUS)
-    ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
-    ind.set_menu(build_menu())
+    IND.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+    IND.set_menu(build_menu())
+    ind = IND
 
     def update():
         if os.path.exists(RESTART_FLAG):
