@@ -189,6 +189,14 @@ case "$state" in
         fi
         record_start
         log "record start enviado em $(elapsed_ms) ms"
+        # Registra quando a gravação de fato começou (diagnóstico de lentidão).
+        (
+            for _ in {1..300}; do
+                [ "$(current_state)" = recording ] && { log "gravando em $(elapsed_ms) ms"; exit 0; }
+                sleep 0.05
+            done
+            log "gravação não começou após $(elapsed_ms) ms"
+        ) >/dev/null 2>&1 8>&- &
         ;;
     *)
         # Estado desconhecido: toggle genérico como último recurso.

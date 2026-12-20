@@ -256,7 +256,13 @@ echo "🚀 Iniciando Voxtype ($BACKEND)..."
 # estado antigo, que enganaria o atalho.
 [ -f /tmp/francosvox.log ] && mv -f /tmp/francosvox.log /tmp/francosvox.log.1 2>/dev/null || true
 rm -f "$RUNTIME_DIR/state"
-setsid nohup env "$DAEMON_BIN" daemon > /tmp/francosvox.log 2>&1 < /dev/null 8>&- &
+# Daemon e OSD num escopo próprio que nunca vai para o swap: com a máquina sem
+# folga, trazer as páginas de volta atrasava o atalho em vários segundos.
+LAUNCH=()
+if systemd-run --user --scope --quiet --collect -p MemorySwapMax=0 true >/dev/null 2>&1; then
+    LAUNCH=(systemd-run --user --scope --quiet --collect -p MemorySwapMax=0 -p CPUWeight=500 -p IOWeight=500)
+fi
+setsid nohup "${LAUNCH[@]}" env "$DAEMON_BIN" daemon > /tmp/francosvox.log 2>&1 < /dev/null 8>&- &
 DAEMON_PID=$!
 disown
 
