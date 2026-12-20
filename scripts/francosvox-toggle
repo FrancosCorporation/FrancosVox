@@ -19,9 +19,11 @@
 set -u
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/voxtype"
-mkdir -p "$RUNTIME_DIR"
+[ -d "$RUNTIME_DIR" ] || mkdir -p "$RUNTIME_DIR"
 TOGGLE_LOG="${FRANCOSVOX_TOGGLE_LOG:-/tmp/francosvox-toggle.log}"
-log() { echo "$(date '+%F %T.%3N') $*" >> "$TOGGLE_LOG" 2>/dev/null || true; }
+log() { printf '%(%F %T)T %s\n' -1 "$*" >> "$TOGGLE_LOG" 2>/dev/null || true; }
+T0=${EPOCHREALTIME/[.,]/}
+elapsed_ms() { echo $(( (${EPOCHREALTIME/[.,]/} - T0) / 1000 )); }
 exec 8>"$RUNTIME_DIR/toggle.lock"
 if ! flock -n 8; then
     log "toque ignorado: o anterior ainda está em andamento"
@@ -37,7 +39,7 @@ VOXTYPE_BIN="$(command -v voxtype 2>/dev/null || echo /usr/bin/voxtype)"
 # Caminho do repo (escrito pelo apply.sh; fallback para o layout padrão)
 REPO_DIR=""
 if [ -f "$HOME/.local/share/francosvox/repo_path" ]; then
-    REPO_DIR="$(cat "$HOME/.local/share/francosvox/repo_path" 2>/dev/null || true)"
+    read -r REPO_DIR < "$HOME/.local/share/francosvox/repo_path" || true
 fi
 if [ -z "$REPO_DIR" ] && [ -d "$HOME/Git/voxtype-br" ]; then
     REPO_DIR="$HOME/Git/voxtype-br"
@@ -55,22 +57,44 @@ kill_stale_clipboard() {
     pkill -x wl-copy 2>/dev/null || true
 }
 
-now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
+# PID do daemon pelo lockfile, conferindo o cmdline (PID reciclado não conta).
+daemon_pid() {
+    local pid="" args=()
+    { read -r pid < "$RUNTIME_DIR/voxtype.lock" || [ -n "$pid" ]; } 2>/dev/null
+    [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ] || return 1
+    mapfile -d '' args < "/proc/$pid/cmdline"
+    [[ "${args[*]}" =~ voxtype[^\ ]*\ daemon ]] || return 1
+    DAEMON_PID=$pid
+}
+
+# Fala direto com o daemon, como o `voxtype record` faz (arquivo de override +
+# sinal), sem carregar o binário: com o disco ocupado isso custava segundos.
+record_start() {
+    if daemon_pid; then
+        printf 'file:%s' /tmp/francosvox-transcript.txt > "$RUNTIME_DIR/output_mode_override"
+        kill -USR1 "$DAEMON_PID"
+    else
+        "$VOXTYPE_BIN" record start --file=/tmp/francosvox-transcript.txt 8>&-
+    fi
+}
+record_stop() {
+    if daemon_pid; then
+        kill -USR2 "$DAEMON_PID"
+    else
+        "$VOXTYPE_BIN" record stop 8>&-
+    fi
+}
 
 daemon_alive() {
-    local pid
-    pid=$(cat "$RUNTIME_DIR/voxtype.lock" 2>/dev/null || true)
-    # Confere o cmdline: um PID reciclado não é o daemon.
-    if [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ] &&
-        tr '\0' ' ' < "/proc/$pid/cmdline" | grep -Eq 'voxtype[^ ]* daemon'; then
-        return 0
-    fi
+    daemon_pid && return 0
     pgrep -f '^(/[^ ]*/)?voxtype[^ ]* daemon$' >/dev/null 2>&1
 }
 
 current_state() {
     if [ -f "$STATE_FILE" ]; then
-        tr -d '[:space:]' < "$STATE_FILE" 2>/dev/null || true
+        local st=""
+        read -r st < "$STATE_FILE" || true
+        echo "$st"
     fi
 }
 
@@ -109,8 +133,9 @@ ensure_daemon() {
 }
 
 # --- Debounce: ignora disparos colados (duplo-fire do atalho) ---
-now=$(now_ms)
-last=$(cat "$DEBOUNCE_FILE" 2>/dev/null || echo 0)
+now=$(( T0 / 1000 ))
+last=0
+[ -f "$DEBOUNCE_FILE" ] && read -r last < "$DEBOUNCE_FILE"
 case "$last" in ''|*[!0-9]*) last=0 ;; esac
 # Grava SEMPRE (mesmo nos toques ignorados): a tecla segurada repete sem parar
 # e cada repetição renova a janela.
@@ -135,9 +160,9 @@ case "$state" in
         # A digitação é feita em 2º plano (francosvox-type) DEPOIS que o estado
         # volta a idle — o OSD esconde e o foco volta à caixa de texto, então
         # nenhuma letra é perdida. Não clique em outro lugar até o texto sair.
+        record_stop
+        log "record stop enviado em $(elapsed_ms) ms"
         kill_stale_clipboard
-        "$VOXTYPE_BIN" record stop 8>&-
-        log "record stop enviado"
         if [ -x "$HOME/.local/bin/francosvox-type" ]; then
             setsid bash "$HOME/.local/bin/francosvox-type" >/dev/null 2>&1 < /dev/null 8>&- &
         fi
@@ -162,7 +187,8 @@ case "$state" in
             rm -f "$DEBOUNCE_FILE" 2>/dev/null || true
             exit 1
         fi
-        exec "$VOXTYPE_BIN" record start --file=/tmp/francosvox-transcript.txt
+        record_start
+        log "record start enviado em $(elapsed_ms) ms"
         ;;
     *)
         # Estado desconhecido: toggle genérico como último recurso.
