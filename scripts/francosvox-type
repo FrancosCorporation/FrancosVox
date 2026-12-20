@@ -16,20 +16,25 @@
 # Se o wl-copy falhar, cai no ydotool type como plano B.
 set -u
 
-LOG=/tmp/francosvox-type.log
+LOG="${FRANCOSVOX_TYPE_LOG:-/tmp/francosvox-type.log}"
 exec >> "$LOG" 2>&1
 echo "=== $(date '+%T') francosvox-type iniciado ==="
-echo "WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=$DISPLAY XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+echo "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-} DISPLAY=${DISPLAY:-} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-}"
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/voxtype"
 mkdir -p "$RUNTIME_DIR"
 exec 8>"$RUNTIME_DIR/francosvox-type.lock"
-if ! flock -n 8; then
-    echo "outra inserção em andamento; ignorando duplicata"
-    exit 0
+# Marca o início ANTES de esperar o lock: o mtime do transcript é comparado
+# com ele.
+START_TS=$(date +%s)
+# Espera a inserção anterior em vez de desistir (desistir perdia o ditado). Não
+# há risco de colar duas vezes: cada transcrição é consumida uma única vez.
+if ! flock -w 150 8; then
+    echo "ERRO: inserção anterior não terminou"
+    exit 1
 fi
 STATE_FILE="$RUNTIME_DIR/state"
-TRANS_FILE="/tmp/francosvox-transcript.txt"
+TRANS_FILE="${FRANCOSVOX_TRANSCRIPT:-/tmp/francosvox-transcript.txt}"
 KEYS_RESET="$HOME/.local/bin/francosvox-keys-reset"
 MODE_FILE="$HOME/.config/voxtype/output_mode"
 
@@ -67,7 +72,6 @@ PYEOF
 # Aguarda o daemon terminar (estado idle = transcrição gravada e OSD escondido).
 # Espera até ~120s: na CPU a transcrição do large-v3-turbo pode passar de 30s,
 # e antes o script desistia cedo e descartava a colagem.
-START_TS=$(date +%s)
 for _ in $(seq 1 600); do
     st=""
     [ -f "$STATE_FILE" ] && st=$(tr -d '[:space:]' < "$STATE_FILE" 2>/dev/null || true)
@@ -82,8 +86,13 @@ fi
 
 sleep 0.8  # margem: foco volta, OSD esconde de vez
 
+# O arquivo pode aparecer um instante depois do idle.
+for _ in $(seq 1 10); do
+    [ -f "$TRANS_FILE" ] && break
+    sleep 0.2
+done
 if [ ! -f "$TRANS_FILE" ]; then
-    echo "ERRO: sem arquivo de transcrição"
+    echo "sem transcrição nova (silêncio ou já colada)"
     [ -x "$KEYS_RESET" ] && bash "$KEYS_RESET"
     exit 1
 fi
@@ -99,7 +108,14 @@ if [ "$mtime" -lt $((START_TS - 1)) ]; then
     exit 0
 fi
 
-text="$(cat "$TRANS_FILE" 2>/dev/null || true)"
+# Consome o arquivo: a mesma transcrição nunca é colada duas vezes.
+CLAIMED="$TRANS_FILE.$$"
+if ! mv "$TRANS_FILE" "$CLAIMED" 2>/dev/null; then
+    echo "transcrição já consumida"
+    exit 0
+fi
+text="$(cat "$CLAIMED" 2>/dev/null || true)"
+rm -f "$CLAIMED"
 echo "texto: [$text]"
 if [ -z "$text" ]; then
     echo "texto vazio, ignorando"
@@ -159,7 +175,7 @@ fi
 # 1) Copia para o clipboard (com retry + verificação)
 ok=0
 for try in 1 2 3; do
-    printf '%s' "$text" | wl-copy 2>/dev/null || continue
+    printf '%s' "$text" | wl-copy 2>/dev/null 8>&- || continue
     sleep 0.4
     got="$(timeout 3 wl-paste 2>/dev/null || true)"
     if [ "$got" = "$text" ]; then

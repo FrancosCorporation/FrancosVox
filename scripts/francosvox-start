@@ -242,12 +242,22 @@ info "Backend escolhido: $BACKEND | threads: $AUTO_THREADS | atalho do sistema: 
 # CPU/GPU escolhido pelo `voxtype setup gpu`. Executamos o binário do backend
 # escolhido diretamente para não depender do symlink do sistema.
 echo "🚀 Iniciando Voxtype ($BACKEND)..."
+# Guarda o log da execução anterior (para investigar travamentos) e apaga o
+# estado antigo, que enganaria o atalho.
+[ -f /tmp/francosvox.log ] && mv -f /tmp/francosvox.log /tmp/francosvox.log.1 2>/dev/null || true
+rm -f "$RUNTIME_DIR/state"
 setsid nohup env "$DAEMON_BIN" daemon > /tmp/francosvox.log 2>&1 < /dev/null 8>&- &
+DAEMON_PID=$!
 disown
 
-sleep 5
-
 # ----- Verificação -----
+# Segue assim que o modelo carrega (antes eram 5 s fixos). Teto de 60 s.
+for _ in $(seq 1 300); do
+    grep -q "ready for voice input" /tmp/francosvox.log 2>/dev/null && break
+    kill -0 "$DAEMON_PID" 2>/dev/null || break
+    sleep 0.2
+done
+
 NEW_PID=""
 if [ -f "$RUNTIME_DIR/voxtype.lock" ]; then
     NEW_PID=$(cat "$RUNTIME_DIR/voxtype.lock" 2>/dev/null || true)
