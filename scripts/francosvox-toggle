@@ -4,8 +4,10 @@
 #
 # Resolve 4 problemas do toggle puro:
 #  1. Disparo duplo: o GNOME às vezes entrega o atalho 2x (press + release).
-#     Um debounce de ~1,2s ignora o segundo disparo, que senão iniciaria e
-#     pararia a gravação em seguida (ditado vazio).
+#     Um debounce de 0,7s ignora o segundo disparo (e a repetição da tecla
+#     segurada), que senão iniciaria e pararia a gravação em seguida. Um toque
+#     que chega enquanto o anterior ainda está sendo atendido é descartado, em
+#     vez de ficar na fila e desfazer o comando depois.
 #  2. Toque durante a transcrição: com o toggle puro, apertar o atalho enquanto
 #     o estado é "transcribing" é ignorado pelo daemon — parece que "o 2º toque
 #     não finaliza / travou". Aqui avisamos ("Transcrevendo, aguarde…") e não
@@ -18,11 +20,16 @@ set -u
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/voxtype"
 mkdir -p "$RUNTIME_DIR"
+TOGGLE_LOG="${FRANCOSVOX_TOGGLE_LOG:-/tmp/francosvox-toggle.log}"
+log() { echo "$(date '+%F %T.%3N') $*" >> "$TOGGLE_LOG" 2>/dev/null || true; }
 exec 8>"$RUNTIME_DIR/toggle.lock"
-flock 8
+if ! flock -n 8; then
+    log "toque ignorado: o anterior ainda está em andamento"
+    exit 0
+fi
 STATE_FILE="$RUNTIME_DIR/state"
 DEBOUNCE_FILE="$RUNTIME_DIR/toggle.debounce"
-DEBOUNCE_MS=1200
+DEBOUNCE_MS=700
 MODEL_FILE="$HOME/.local/share/voxtype/models/ggml-large-v3-turbo.bin"
 
 VOXTYPE_BIN="$(command -v voxtype 2>/dev/null || echo /usr/bin/voxtype)"
@@ -52,14 +59,13 @@ now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
 
 daemon_alive() {
     local pid
-    if [ -f "$RUNTIME_DIR/voxtype.lock" ]; then
-        pid=$(cat "$RUNTIME_DIR/voxtype.lock" 2>/dev/null || echo 0)
-        case "$pid" in ''|*[!0-9]*) pid=0 ;; esac
-        if [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
-            return 0
-        fi
+    pid=$(cat "$RUNTIME_DIR/voxtype.lock" 2>/dev/null || true)
+    # Confere o cmdline: um PID reciclado não é o daemon.
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ] &&
+        tr '\0' ' ' < "/proc/$pid/cmdline" | grep -Eq 'voxtype[^ ]* daemon'; then
+        return 0
     fi
-    pgrep -f "voxtype.* daemon" >/dev/null 2>&1
+    pgrep -f '^(/[^ ]*/)?voxtype[^ ]* daemon$' >/dev/null 2>&1
 }
 
 current_state() {
@@ -68,32 +74,31 @@ current_state() {
     fi
 }
 
+# O francosvox-start segura este lock enquanto sobe/reinicia o daemon.
+start_in_progress() {
+    ! flock -n "$RUNTIME_DIR/francosvox-start.lock" true 2>/dev/null
+}
+
 ensure_daemon() {
     if daemon_alive && [ "$(current_state)" = "idle" ]; then
         return 0
     fi
-    if daemon_alive; then
-        notify "FrancosVox está iniciando; aguarde…"
-        for _ in $(seq 1 120); do
-            [ "$(current_state)" = "idle" ] && return 0
-            sleep 0.5
-        done
-        return 1
+    if ! daemon_alive; then
+        notify "FrancosVox não estava rodando — iniciando…"
+        if [ ! -s "$MODEL_FILE" ]; then
+            notify "Modelo de voz ausente — baixando (~1,6 GB). Aguarde…"
+        fi
+        # Em primeiro plano: o francosvox-start só retorna com o modelo
+        # carregado, então a gravação não começa cedo demais.
+        if [ -n "$REPO_DIR" ] && [ -x "$REPO_DIR/scripts/francosvox-start" ]; then
+            bash "$REPO_DIR/scripts/francosvox-start" >/dev/null 2>&1 8>&-
+        elif [ -x "$HOME/.local/bin/francosvox-start" ]; then
+            bash "$HOME/.local/bin/francosvox-start" >/dev/null 2>&1 8>&-
+        else
+            setsid "$VOXTYPE_BIN" daemon >/tmp/francosvox.log 2>&1 8>&- &
+        fi
     fi
-    notify "FrancosVox não estava rodando — iniciando…"
-    if [ ! -s "$MODEL_FILE" ]; then
-        notify "Modelo de voz ausente — baixando (~1,6 GB). Aguarde…"
-    fi
-    if [ -n "$REPO_DIR" ] && [ -x "$REPO_DIR/scripts/francosvox-start" ]; then
-        setsid bash "$REPO_DIR/scripts/francosvox-start" >/dev/null 2>&1 8>&- &
-    elif [ -x "$HOME/.local/bin/francosvox-start" ]; then
-        setsid bash "$HOME/.local/bin/francosvox-start" >/dev/null 2>&1 8>&- &
-    else
-        setsid "$VOXTYPE_BIN" daemon >/tmp/francosvox.log 2>&1 8>&- &
-    fi
-    # Pode levar minutos se o início precisar baixar novamente o modelo (~1,6 GB).
-    # Aguarda até 20 min para não reportar falha enquanto o download está ativo.
-    for _ in $(seq 1 2400); do
+    for _ in $(seq 1 60); do
         if daemon_alive && [ "$(current_state)" = "idle" ]; then
             return 0
         fi
@@ -105,20 +110,24 @@ ensure_daemon() {
 
 # --- Debounce: ignora disparos colados (duplo-fire do atalho) ---
 now=$(now_ms)
-if [ -f "$DEBOUNCE_FILE" ]; then
-    last=$(cat "$DEBOUNCE_FILE" 2>/dev/null || echo 0)
-    case "$last" in ''|*[!0-9]*) last=0 ;; esac
-    # Só debounce se o timestamp antigo for válido e recente (formato antigo
-    # em nanossegundos geraria now - last negativo e travaria o atalho).
-    if [ "$last" -le "$now" ] && [ $(( now - last )) -lt "$DEBOUNCE_MS" ]; then
-        exit 0
-    fi
-fi
-mkdir -p "$RUNTIME_DIR" 2>/dev/null || true
+last=$(cat "$DEBOUNCE_FILE" 2>/dev/null || echo 0)
+case "$last" in ''|*[!0-9]*) last=0 ;; esac
+# Grava SEMPRE (mesmo nos toques ignorados): a tecla segurada repete sem parar
+# e cada repetição renova a janela.
 echo "$now" > "$DEBOUNCE_FILE" 2>/dev/null || true
+# Só debounce se o timestamp antigo for válido e recente (formato antigo em
+# nanossegundos geraria now - last negativo e travaria o atalho).
+if [ "$last" -le "$now" ] && [ $(( now - last )) -lt "$DEBOUNCE_MS" ]; then
+    log "toque ignorado: $(( now - last )) ms após o anterior"
+    exit 0
+fi
 
 # --- Estado atual do daemon ---
 state="$(current_state)"
+# Daemon morto deixa o estado antigo no arquivo ("recording"): o atalho ficava
+# mandando `stop` para ninguém e nunca mais finalizava.
+daemon_alive || state=""
+log "toque aceito: estado=${state:-sem daemon}"
 
 case "$state" in
     recording|streaming)
@@ -127,7 +136,8 @@ case "$state" in
         # volta a idle — o OSD esconde e o foco volta à caixa de texto, então
         # nenhuma letra é perdida. Não clique em outro lugar até o texto sair.
         kill_stale_clipboard
-        "$VOXTYPE_BIN" record stop
+        "$VOXTYPE_BIN" record stop 8>&-
+        log "record stop enviado"
         if [ -x "$HOME/.local/bin/francosvox-type" ]; then
             setsid bash "$HOME/.local/bin/francosvox-type" >/dev/null 2>&1 < /dev/null 8>&- &
         fi
@@ -143,6 +153,10 @@ case "$state" in
         # 1º toque: começa a gravar. Se o daemon não estiver pronto (reboot),
         # inicia antes. O foco permanece onde está (o OSD fica no topo e é
         # click-through) — não precisa reclicar na caixa de diálogo.
+        if start_in_progress; then
+            notify "FrancosVox está iniciando; aguarde…"
+            exit 0
+        fi
         if ! ensure_daemon; then
             # Libera o debounce: o usuário pode tentar de novo na hora
             rm -f "$DEBOUNCE_FILE" 2>/dev/null || true

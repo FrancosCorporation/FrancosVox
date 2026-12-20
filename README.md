@@ -233,15 +233,15 @@ O que é automático (nada fixo no código):
 |---|---|
 | Threads da CPU | **núcleos físicos − 1** (respeita cgroup/containers), máx. 16 — nunca usa SMT |
 | Flash attention | **ligado na GPU**, desligado na CPU (na CPU ele *piora*) |
-| Janela de contexto | otimização ligada nos dois modos (`context_window_optimization`) |
+| Janela de contexto | otimização **desligada** (causava trechos repetidos) |
 | Sem placa Vulkan | cai para RAM sozinho, sem quebrar o ditado |
 
-Ganhos medidos (áudio pt-BR de 20 s):
+Custo de manter a otimização de janela desligada (áudio pt-BR de 20 s):
 
-| Cenário | Antes | Depois |
+| Cenário | Desligada (atual) | Ligada |
 |---|---|---|
-| GPU | 0,88 s | **0,62 s** |
-| CPU (14 núcleos físicos) | 26,6 s | **16,6 s** |
+| GPU | 0,88 s | 0,62 s |
+| CPU (14 núcleos físicos) | 26,6 s | 16,6 s |
 
 > Threads lógicas (SMT) foram medidas e são **catastróficas** no whisper.cpp
 > (28 threads = 124 s × 14 threads = 16,6 s) — por isso o FrancosVox nunca as usa.
@@ -271,7 +271,7 @@ source_language = "pt"     # idioma de ENTRADA (o que você fala): pt, en, es, f
 target_language = "pt"     # idioma de SAÍDA (tradução): pt, en, es, fr, de, it
 language = "pt"            # decode do Whisper = idioma de ENTRADA (escrito pelo painel)
 translate = false          # IGNORADO por esta versão do Voxtype — fica false
-context_window_optimization = true  # ganho grande sem perder qualidade
+context_window_optimization = false # ligada, o large-v3-turbo pode repetir trechos
 # threads: o francosvox-start define VOXTYPE_THREADS (núcleos físicos − 1, máx 16)
 gpu_isolation = false      # modelo fica na memória (sem recarregar a cada ditado)
 

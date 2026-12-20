@@ -7,6 +7,9 @@
 # depois de 10 minutos sem pedidos — a RAM volta ao sistema sozinha. O
 # francosvox-type reinicia na hora se precisar traduzir.
 set -u
+# Não herdar locks de quem chamou: o servidor e o watchdog ficam horas no ar e
+# travariam o próximo francosvox-start / francosvox-type.
+exec 8>&- 9>&-
 
 BIN="$HOME/.local/voxtype-translator/bin/libretranslate"
 LOG=/tmp/libretranslate.log
