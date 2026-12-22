@@ -317,7 +317,7 @@ file_path = "/tmp/francosvox-transcript.txt"
 | Onda do OSD congelada | Socket de áudio órfão de um reinício corrido — rode `bash scripts/francosvox-start` (limpa o `audio.sock` e recria a conexão) |
 | Saída traduzida cola o texto original | Tradutor local encerrado pelo watchdog (10 min ocioso) — ele **reinicia sozinho** no próximo ditado; se persistir, `bash ~/.local/bin/francosvox-translate-start` |
 
-Mais detalhes em [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+Mais detalhes em [resumo.md](resumo.md).
 
 ---
 
