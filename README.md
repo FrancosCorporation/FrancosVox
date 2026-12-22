@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="docs/logo.svg" alt="Logo do FrancosVox" width="128">
+</p>
+
+<p align="center">
   <img src="docs/imgs/voxtype-hero.png" alt="FrancosVox em ação" width="720"/>
 </p>
 
