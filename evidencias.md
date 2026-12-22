@@ -21,3 +21,7 @@ Extraído dos documentos soltos do projeto; a origem está entre parênteses. Os
 - Log esperado de GPU: `ggml_vulkan: Found 1 Vulkan devices:` / `ggml_vulkan: 0 = AMD Radeon RX 6750 XT (RADV NAVI22) (radv)` / `whisper_init_with_params_no_state: use gpu = 1` (docs/TROUBLESHOOTING.md)
 - Verificação do socket do ydotool: `ls -la /run/user/$UID/.ydotool_socket` → `srw-rw-rw- 1 servidor servidor ... .ydotool_socket` (docs/SETUP.md)
 - Erro de OSD documentado: `Failed to spawn voxtype-osd: No such file or directory` (docs/TROUBLESHOOTING.md)
+
+## Revisão de 22/12/2026
+
+- `whisper-http-server.js`: fala com aspas devolvia outra linha do registro no lugar do texto. Corrigido e provado antes e depois com a função isolada; o projeto não tem suíte de testes.

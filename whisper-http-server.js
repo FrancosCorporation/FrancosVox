@@ -34,7 +34,7 @@ let busy = false;
 const queue = [];
 
 function parseText(output) {
-  const m = output.match(/Transcription completed in [\d.]+s:\s*"([^"]*)"(?:\n|$)/);
+  const m = output.match(/Transcription completed in [\d.]+s:\s*"(.*)"(?:\n|$)/);
   if (m) return m[1].trim();
   const lines = output.split('\n').map(l => l.trim()).filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i--) {
